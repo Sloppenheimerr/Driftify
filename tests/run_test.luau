@@ -93,6 +93,14 @@ local CAR_STOCKS = {
         fTyreGripFrontPeak = 0.38, fTyreGripFrontSlide = 0.30, fTyreGripFrontCurve = 0.30,
         fTyreGripRearPeak = 0.38, fTyreGripRearSlide = 0.30, fTyreGripRearCurve = 0.30,
     },
+    ["0xRWDONLY"] = {
+        fGravity = 9.8, fInitialDriveMaxFlatVel = 69.63, fSteeringLock = 40.0,
+        fHandBrakeForce = 0.7, fLowSpeedTractionLossMult = 1.0, fDriveBiasFront = 0.0,
+        fTractionBias = 0.5, fFinalDriveRatio = 3.5,
+        fTyreFrictionFront = 0.50, fTyreFrictionRear = 0.55,
+        fTyreGripFrontPeak = 0.38, fTyreGripFrontSlide = 0.30, fTyreGripFrontCurve = 0.30,
+        fTyreGripRearPeak = 0.38, fTyreGripRearSlide = 0.30, fTyreGripRearCurve = 0.30,
+    },
     ["0xCYPHER"] = {
         fGravity = 9.8, fInitialDriveMaxFlatVel = 58.45, fSteeringLock = 35.0,
         fHandBrakeForce = 0.5, fLowSpeedTractionLossMult = 0.9, fDriveBiasFront = 0.5,
@@ -140,7 +148,7 @@ local function car_by_veh(h)
 end
 
 local DRIFT_ITEM = 0x94983855
-local MODEL_LABEL = { ["0xFR36"] = "FR36", ["0xCYPHER"] = "CYPHER" }
+local MODEL_LABEL = { ["0xFR36"] = "FR36", ["0xCYPHER"] = "CYPHER", ["0xRWDONLY"] = "RWDONLY" }
 
 local function native_call(name, sig, ...)
     table.insert(calls, name)
@@ -621,7 +629,10 @@ check(world.slot_item == DRIFT_ITEM, "drift item fitted by tier 1")
 check(drift:get("drift_kit").badge == "T1/3 $6,250", "drift_kit badge T1: " .. tostring(drift:get("drift_kit").badge))
 drift:get("drivetrain").on_select()
 tick(1)
-check(near(f("fDriveBiasFront"), 0.2 * 0.65), "bias stock*0.65: " .. tostring(f("fDriveBiasFront")))
+check(near(f("fDriveBiasFront"), 0.30), "drivetrain T1 sets 30/70 AWD split: " .. tostring(f("fDriveBiasFront")))
+check(DRIVE.layout == "AWD", "drivetrain T1 layout AWD: " .. tostring(DRIVE.layout))
+local dr_desc = tostring(drift:get("drivetrain").desc)
+check(dr_desc:find("Now AWD 30/70", 1, true) ~= nil, "drivetrain row desc shows live split: " .. dr_desc)
 wallet += 30000
 -- Traction split: High-Speed Traction (handling) scales tyre friction + grip caps;
 -- Low-Speed Traction (handling) reduces launch wheelspin only. They are independent.
@@ -662,7 +673,7 @@ tick(1)
 check(near(f("fLowSpeedTractionLossMult"), 0.0), "low_traction T3 -> low-speed loss 0 (no launch wheelspin): " .. tostring(f("fLowSpeedTractionLossMult")))
 check(near(f("fTyreFrictionRear"), 0.55 * 1.75), "low_traction T3 leaves high-speed rear friction x1.75: " .. tostring(f("fTyreFrictionRear")))
 check(trunk("low_traction").badge == "MAX", "low_traction badge MAX: " .. tostring(trunk("low_traction").badge))
-check(near(f("fDriveBiasFront"), 0.2 * 0.65), "traction upgrades do not change drive bias: " .. tostring(f("fDriveBiasFront")))
+check(near(f("fDriveBiasFront"), 0.30), "traction upgrades do not change drive bias: " .. tostring(f("fDriveBiasFront")))
 -- Front Grip (Drift Settings submenu): locked by default, one-time unlock $20,000
 -- (price editable on the Prices tab), then a 0.50-0.85 slider for fTractionBias.
 local dset = drift:get("drift_settings").menu
@@ -799,7 +810,7 @@ check(CFG.front_grips["0xFR36|AAA111"] ~= nil and near(CFG.front_grips["0xFR36|A
 -- buy drivetrain on car B: only its own key
 drift:get("drivetrain").on_select()
 tick(1)
-check(near(f("fDriveBiasFront"), 0.2 * 0.65), "car B bias 0.13: " .. tostring(f("fDriveBiasFront")))
+check(near(f("fDriveBiasFront"), 0.30), "car B drivetrain T1 -> 0.30: " .. tostring(f("fDriveBiasFront")))
 check(save_cars()["0xFR36|AAA111"].engine_power == 3, "car A tiers still stored")
 check(save_cars()["0xFR36|BBB222"].drivetrain == 1 and save_cars()["0xFR36|BBB222"].engine_power == nil, "car B only its own tier")
 check(near(carA.fields[joaat("fCheatPowerIncrease")], 3.0), "car A keeps its 3.0 while driving car B")
@@ -815,7 +826,7 @@ world = carA
 in_vehicle = true
 tick(2)
 check(near(f("fCheatPowerIncrease"), 3.0), "car A power restored 3.0: " .. tostring(f("fCheatPowerIncrease")))
-check(near(f("fDriveBiasFront"), 0.2 * 0.65), "car A bias restored (drivetrain 0.65, no AWD pull): " .. tostring(f("fDriveBiasFront")))
+check(near(f("fDriveBiasFront"), 0.30), "car A bias restored (drivetrain T1 = 0.30): " .. tostring(f("fDriveBiasFront")))
 check(near(f("fFinalDriveRatio"), 3.5 * 1.5 / 1.08), "car A final drive restored (3.5 x1.5)/1.08: " .. tostring(f("fFinalDriveRatio")))
 check(near(f("fTyreGripFrontPeak"), 0.38 * 1.75), "car A front grip peak restored x1.75: " .. tostring(f("fTyreGripFrontPeak")))
 check(near(f("fTyreFrictionFront"), 0.50 * 1.75), "car A front tyre friction restored x1.75: " .. tostring(f("fTyreFrictionFront")))
@@ -833,7 +844,7 @@ tick(1) -- leaving car A writes its stock values back (same tick)
 writes = {}
 tick(2)
 check(near(carA.fields[joaat("fCheatPowerIncrease")], 3.0), "sticky: car A keeps its upgrades while in CYPHER: " .. tostring(carA.fields[joaat("fCheatPowerIncrease")]))
-check(near(carB.fields[joaat("fDriveBiasFront")], 0.2 * 0.65), "sticky: car B keeps its own upgrade (bias 0.13): " .. tostring(carB.fields[joaat("fDriveBiasFront")]))
+check(near(carB.fields[joaat("fDriveBiasFront")], 0.30), "sticky: car B keeps its own upgrade (bias 0.30): " .. tostring(carB.fields[joaat("fDriveBiasFront")]))
 check(#writes == 0, "no writes on stock CYPHER entry: " .. table.concat(writes, ","))
 check(storage["driftify_stock_v5"].cars["0xCYPHER|CCC333"] ~= nil, "CYPHER stock captured per car (0xCYPHER|CCC333)")
 check(near(f("fCheatPowerIncrease"), 1.0, 1e-6), "CYPHER power stock 1.0")
@@ -846,7 +857,7 @@ check(near(fg_slider.value, 0.50, 1e-6), "Front Grip slider shows 0.50 for CYPHE
 -- 8. toggle auto-apply off then on: ON re-applies the current car's tiers
 drift:get("drivetrain").on_select()
 tick(1)
-check(near(f("fDriveBiasFront"), 0.5 * 0.65), "CYPHER bias 0.325: " .. tostring(f("fDriveBiasFront")))
+check(near(f("fDriveBiasFront"), 0.30), "CYPHER drivetrain T1 -> 0.30: " .. tostring(f("fDriveBiasFront")))
 local toggle_row = opt("auto_apply")
 toggle_row.on_change(false)
 tick(1)
@@ -856,7 +867,7 @@ world.fields[joaat("fDriveBiasFront")] = 0.5
 toggle_row.on_change(true)
 tick(1)
 check(storage["driftify_cfg_v2"].auto_apply == true, "auto_apply saved true")
-check(near(f("fDriveBiasFront"), 0.5 * 0.65), "toggle ON re-applied tiers: " .. tostring(f("fDriveBiasFront")))
+check(near(f("fDriveBiasFront"), 0.30), "toggle ON re-applied tiers: " .. tostring(f("fDriveBiasFront")))
 check(handling:get("status").text:find("Auto%-apply ON") ~= nil, "status ON: " .. tostring(handling:get("status").text))
 
 -- 9. "Set ALL prices to $0 (free)": one press sets every price to 0, no alert, no crash
@@ -1890,6 +1901,38 @@ function test_assist29()
     check(world.gear == 2 and DRIVE.gear == 2, "T2 drift downshift: 3->2 earlier at 3600 rpm while sliding: gear=" .. tostring(world.gear))
 end
 test_assist29()
+
+-- 32. Drivetrain works on a stock RWD car too (real FR36 stock bias is 0.0):
+--     T1 30/70 AWD, T2 15/85 AWD, T3 pure RWD, live row desc + stats + layout.
+function test_drivetrain_rwd()
+    wallet += 100000
+    make_car("vehR", "0xRWDONLY", "RRR000")
+    use_car("vehR")
+    tick(2)
+    check(near(f("fDriveBiasFront"), 0.0, 1e-6), "RWD stock front bias 0.0: " .. tostring(f("fDriveBiasFront")))
+    check(DRIVE.layout == "RWD", "RWD stock layout: " .. tostring(DRIVE.layout))
+    drift:get("drivetrain").on_select()
+    tick(1)
+    check(near(f("fDriveBiasFront"), 0.30, 1e-6), "RWD car drivetrain T1 -> 30/70 AWD: " .. tostring(f("fDriveBiasFront")))
+    check(DRIVE.layout == "AWD", "RWD car drivetrain T1 layout AWD: " .. tostring(DRIVE.layout))
+    check(tostring(drift:get("drivetrain").desc):find("Now AWD 30/70", 1, true) ~= nil, "drivetrain row shows Now AWD 30/70: " .. tostring(drift:get("drivetrain").desc))
+    check(tostring(stats:get("st_f_fDriveBiasFront").text) == "0.300", "stats Drive bias shows 0.300: " .. tostring(stats:get("st_f_fDriveBiasFront").text))
+    drift:get("drivetrain").on_select()
+    tick(1)
+    check(near(f("fDriveBiasFront"), 0.15, 1e-6), "RWD car drivetrain T2 -> 15/85 AWD: " .. tostring(f("fDriveBiasFront")))
+    drift:get("drivetrain").on_select()
+    tick(1)
+    check(near(f("fDriveBiasFront"), 0.0, 1e-6), "RWD car drivetrain T3 -> pure RWD: " .. tostring(f("fDriveBiasFront")))
+    check(DRIVE.layout == "RWD", "RWD car drivetrain T3 layout RWD: " .. tostring(DRIVE.layout))
+    check(tostring(drift:get("drivetrain").desc):find("Now RWD 0/100", 1, true) ~= nil, "drivetrain row shows Now RWD 0/100: " .. tostring(drift:get("drivetrain").desc))
+    check(tostring(drift:get("drivetrain").badge) == "MAX", "drivetrain badge MAX after T3: " .. tostring(drift:get("drivetrain").badge))
+    local found = false
+    for _, lg in ipairs(logs) do if tostring(lg):find("bias=0.15", 1, true) ~= nil then found = true end end
+    check(found, "apply log shows bias=0.15 for T2")
+    opt("reset_car").on_select(); tick(1); opt("reset_car").on_select(); tick(1)
+    check(near(f("fDriveBiasFront"), 0.0, 1e-6), "RWD car reset back to stock 0.0: " .. tostring(f("fDriveBiasFront")))
+end
+test_drivetrain_rwd()
 
 print(string.format("\nRESULT failures=%d", failures))
 if failures > 0 then error("test failures") end

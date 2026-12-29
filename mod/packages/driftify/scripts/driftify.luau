@@ -146,8 +146,10 @@ local STATS_FIELDS: { { string } } = {
 --                             Traction multiplies friction + all six caps by
 --                             1.40 / 1.5625 / 1.75; Low-Speed Traction scales
 --                             low_speed_traction by 0.50 / 0.20 / 0.00.
---   drive_bias                fDriveBiasFront 0..1 (stock unless tiered;
---                             Drivetrain lowers it toward RWD)
+--   drive_bias                fDriveBiasFront 0..1 (front axle share):
+--                             Drivetrain sets fixed presets 0.30 / 0.15 / 0.0
+--                             (rear-biased AWD down to pure RWD) on any car,
+--                             so a stock RWD car (0.0) still changes at T1/T2
 --   final_drive               fFinalDriveRatio (gearbox transmission +0x78):
 --                             scaled up = more wheel torque / faster take-off
 --                             (Take-Off Acceleration upgrade)
@@ -187,15 +189,15 @@ local UPGRADES: { Upgrade } = {
     },
     {
         id = "drivetrain",
-        label = "Drivetrain (more RWD)",
+        label = "Drivetrain (Torque Split)",
         short = "Drivetrain",
         tab = "drift",
         base = 2000,
-        desc = "Drive bias to RWD: 65% / 30% / 0% of stock.",
+        desc = "Torque split: 30/70 AWD, 15/85 AWD, RWD.",
         stages = {
-            { bias_mult = 0.65 },
-            { bias_mult = 0.30 },
-            { bias_mult = 0.0 },
+            { drive_bias = 0.30, desc = "Sport AWD: 30% front / 70% rear torque split." },
+            { drive_bias = 0.15, desc = "Rear-biased AWD: 15% front / 85% rear torque split." },
+            { drive_bias = 0.0, desc = "Pure RWD: 0% front / 100% rear torque split." },
         },
     },
     -- Handling tab ------------------------------------------------------------
@@ -1471,10 +1473,11 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         end
     end
 
-    -- Drivetrain's bias_mult applies to the stock drive bias. High-Speed
-    -- Traction multiplies the per-axle tyre friction multipliers and all six
-    -- grip caps by grip_mult (real overall grip); Low-Speed Traction scales
-    -- fLowSpeedTractionLossMult toward 0.
+    -- Drivetrain sets an absolute drive-bias preset (overrides stock; works
+    -- even on cars that are already RWD). High-Speed Traction multiplies the
+    -- per-axle tyre friction multipliers and all six grip caps by grip_mult
+    -- (real overall grip); Low-Speed Traction scales fLowSpeedTractionLossMult
+    -- toward 0.
     return {
         drift_item = p.drift_item == true,
         reduce_grip = p.reduce_grip == true,
@@ -1487,7 +1490,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         -- car's captured stock value down toward 0; it never raises it.
         low_speed_traction = math.clamp(s_traction * p.traction_loss_mult, 0.0, 100.0),
         traction_bias = math.clamp(traction_bias, 0.0, 1.0),
-        drive_bias = math.clamp(s_bias * p.bias_mult, 0.0, 1.0),
+        drive_bias = math.clamp(if type(p.drive_bias) == "number" then p.drive_bias else s_bias * p.bias_mult, 0.0, 1.0),
         -- fFinalDriveRatio: shorter final drive (higher number) = more wheel
         -- torque and faster take-off.
         final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
@@ -3064,7 +3067,24 @@ local function sync_ui_from_tiers()
         if r ~= nil then
             r.label = u.short
             r.badge = if lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1))
-            r.desc = u.desc
+            if u.id == "drivetrain" then
+                local b: number? = nil
+                if lvl > 0 and u.stages[lvl] ~= nil then
+                    b = (u.stages[lvl] :: any).drive_bias
+                elseif mh ~= nil then
+                    local okp, prof = pcall(profile_from_tiers, CFG.cur_mkey, mh, tiers)
+                    if okp and type(prof) == "table" then
+                        b = prof.drive_bias
+                    end
+                end
+                if type(b) == "number" then
+                    r.desc = string.format("%s Now %s %.0f/%.0f.", u.desc, DRIVE.layout_of(b), b * 100.0, (1.0 - b) * 100.0)
+                else
+                    r.desc = u.desc
+                end
+            else
+                r.desc = u.desc
+            end
         end
     end
     if CFG.traction_menu ~= nil then

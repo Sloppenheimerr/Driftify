@@ -5,6 +5,28 @@ Official mod version: **0.0.1**. Newest entries are on top.
 
 ---
 
+## 2026-12-29 — Drivetrain fixed: real torque-split presets, works on RWD cars, live readout
+
+### Changed
+- **Root cause:** the FR36's stock front drive bias is **0.0 / 1.0 (already pure
+  RWD)**, so the old stock-relative Drivetrain (65% / 30% / 0% of stock) was
+  mathematically 0.0 at every tier - the upgrade was a no-op on the car being
+  tested (and the old offline mock assumed stock 0.2, hiding it).
+- **Drivetrain is now a real torque-split preset** (absolute `fDriveBiasFront`):
+  **T1 30/70 AWD (0.30)**, **T2 15/85 AWD (0.15)**, **T3 pure RWD (0.00)**.
+  Every car changes: a stock RWD car gains 30/70 AWD at T1, 15/85 at T2 and
+  returns to pure RWD at T3; AWD/FWD cars move down to pure RWD. Renamed
+  **Drivetrain (Torque Split)** in the menu, mod shop and README.
+- **Live readout:** Drift tab row description shows `Now AWD 30/70` /
+  `Now RWD 0/100`; Stats > Drive bias shows the live front share; the
+  speedometer layout line switches RWD/AWD; apply log shows `bias=0.30/0.15/0.00`.
+- Mod shop manifest generator + JSON labels refreshed; README known issue
+  removed and old "FR36 drops from AWD" claim corrected; offline tests updated
+  for the presets and add a stock-RWD car through all three tiers
+  (`run_test` / `run_migrate` pass, `RESULT failures=0`).
+
+---
+
 ## 2026-12-29 — Drift scoring rework: deeper angles, skill bonus, live slip angle
 
 ### Changed

@@ -172,9 +172,14 @@ and `-SdkInclude <vise.h folder>` if auto-detection does not find your toolchain
   and a 0.05 s watcher keeps the product invariant. Verified live on the FR36:
   Top Speed Tier 3 → max-speed factor 1.25, final drive 4.921 → 3.937,
   estimated max speed 81.02 → 92.34.
-- **Drivetrain (more RWD) not visibly changing the car — open.** The upgrade
-  writes the real front/rear drive-bias pair in the brake/steer block; live
-  verification on the stock-VISE package build is still to do.
+- **Drivetrain (more RWD) not visibly changing the car - fixed in this
+  snapshot.** Root cause: the FR36 stock front bias is already 0.0/1.0 (pure
+  RWD), so scaling the stock value to 65/30/0% always produced 0.0. Drivetrain
+  is now **Drivetrain (Torque Split)** with absolute presets **T1 0.30
+  (30/70 AWD), T2 0.15 (15/85 AWD), T3 0.00 (pure RWD)** written to the real
+  brake/steer pair; it changes any layout, including stock RWD. The Drift row
+  shows the live split, Stats shows Drive bias and the speedometer shows the
+  RWD/AWD layout. Tests cover a stock-RWD car through all three tiers.
 - **Mod shop rows can show "Out of Stock" / a stale price — open, workaround:**
   select the item and press BUY / Enter / pad A; Driftify's script intercepts
   the purchase, charges the Driftify wallet at the F5 price and applies the
