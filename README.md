@@ -45,11 +45,13 @@ closes. This covers the in-vehicle actions ui_kit's own block list misses
 
 ---
 
-### Known Issue being worked on
->Drive train not visibly working
->Engine upgrade apply to every vehicle
->Top Speed Upgrade not working.
->Modshop Showing out of stock and wrong price (Can still buy and will charge menu price)
+### Known Issues Being Worked On
+
+- Drivetrain is not visibly working.
+- Engine upgrade applies to every vehicle.
+- Top Speed upgrade is not working.
+- Modshop shows "Out of Stock" and the wrong price (can still be bought and will charge the menu price).
+
 
 ## What is in the menu
 
