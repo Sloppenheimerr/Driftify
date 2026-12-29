@@ -1,0 +1,100 @@
+// Generates driftify.modshop.json for VISE 1.2.0 declarative ModShop engine.
+// Item hash  = joaat("driftify_<upgrade id>:t<tier>") (synthesized by the engine)
+// Slot hash  = joaat("driftify_slot_<upgrade id>")
+// Tab / list / category / item name + about hashes are label hashes that the
+// Luau script fills in at runtime with vise.gameui.text_set (VISE's game-UI
+// text table), because the game only stores label hashes in CAR_SHOP.
+const fs = require('fs');
+
+const FR36 = 0xD8AD81C94214C243n; // must stay JSON-safe: model hashes are 64-bit hex strings
+// "*" = every vehicle kit (stock VISE 1.2.x ModShop wildcard). Without it the shop shows
+// the Driftify parts as sold out on every model except the listed FR36.
+const MODELS = ['*'];
+
+function joaat(text) {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) {
+    let c = text.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    h = (h + c) >>> 0;
+    h = (h + (h << 10)) >>> 0;
+    h = (h ^ (h >>> 6)) >>> 0;
+  }
+  h = (h + (h << 3)) >>> 0;
+  h = (h ^ (h >>> 11)) >>> 0;
+  h = (h + (h << 15)) >>> 0;
+  return h >>> 0;
+}
+
+const UPGRADES = [
+  { id: 'drift_kit',    label: 'Drift Setup Kit',       base: 2500,
+    desc: 'Fits the real Drift Setup mod item; higher tiers add reduce-grip and an engine tune.' },
+  { id: 'low_traction', label: 'Low-Speed Traction', base: 1500,
+    desc: 'Launch grip: low-speed wheelspin x0.50 / 0.20 / 0.00 (fLowSpeedTractionLossMult).' },
+  { id: 'high_traction', label: 'High-Speed Traction', base: 1500,
+    desc: 'High-speed grip: tyre friction and grip caps x1.40 / 1.56 / 1.75.' },
+  { id: 'drivetrain',   label: 'Drivetrain (more RWD)', base: 2000,
+    desc: 'Scales fDriveBiasFront toward 0.0 (rear-wheel drive): 65% / 30% / 0% of stock.' },
+  { id: 'engine_power', label: 'Engine Power',          base: 2000,
+    desc: 'Engine power multiplier 1.4x / 1.9x / 2.5x (fCheatPowerIncrease, absolute).' },
+  { id: 'final_drive',  label: 'Take-Off Acceleration', base: 2000,
+    desc: 'Shorter final drive ratio x1.15 / 1.30 / 1.50: more wheel torque for a faster launch, lower top end.' },
+  { id: 'top_speed',    label: 'Top Speed',             base: 1500,
+    desc: 'Top speed % 8 / 16 / 25 plus max flat speed x1.08 / 1.18 / 1.30 of stock.' },
+];
+const TIER_NAMES = ['I', 'II', 'III'];
+const TIER_MULT = [1, 2.5, 5];
+
+const tabHash = joaat('driftify_shop');
+const parts = [];
+
+for (const u of UPGRADES) {
+  const slot = joaat('driftify_slot_' + u.id);
+  const list = joaat('driftify_list_' + u.id);
+  const category = joaat('driftify_cat_' + u.id);
+  const fits = joaat('driftify_fits_' + u.id);
+  for (let t = 1; t <= 3; t++) {
+    const grade = 't' + t;
+    const partId = 'driftify_' + u.id; // engine synthesizes item = joaat("driftify_<id>:t<t>")
+    const itemHash = joaat('driftify_' + u.id + ':' + grade);
+    // The engine swaps the template part hash into the mod-item catalog row,
+    // which is the hash the game installs in the vehicle slot (and what the
+    // slot reader returns). Keep the part hash equal to the shop item hash so
+    // the offer/list, unlock/price row, catalog row and installed slot all
+    // share one hash.
+    const partHash = itemHash;
+    const nameLabel = joaat('driftify_item_' + u.id + '_' + grade + '_name');
+    const aboutLabel = joaat('driftify_item_' + u.id + '_' + grade + '_about');
+    const price = Math.floor(u.base * TIER_MULT[t - 1]);
+    parts.push({
+      id: partId,
+      grade,
+      list,
+      slot,
+      category,
+      fits,
+      part: partHash,
+      label: u.label + ' ' + TIER_NAMES[t - 1],
+      name: nameLabel,
+      about: aboutLabel,
+      price,
+      offer_anchor: 'bull_list',
+    });
+  }
+}
+
+const manifest = {
+  schema: 'vise.modshop.v1',
+  id: 'driftify_modshop',
+  load_order: 100,
+  shop: 'car_shop',
+  tab: { id: tabHash, parent: 'bodywork', label: 'Driftify' },
+  parts,
+  models: MODELS,
+};
+const text = JSON.stringify(manifest, null, 2) + '\n';
+const out = process.argv[2] || require('path').join(__dirname, '..', 'mod', 'packages', 'driftify', 'modshop', 'driftify.modshop.json');
+fs.writeFileSync(out, text, 'utf8');
+console.log('wrote', out, 'parts', parts.length, 'bytes', Buffer.byteLength(text));
+if (parts.length > 64) throw new Error('too many parts');
+if (Buffer.byteLength(text) > 64 * 1024) throw new Error('too big');
