@@ -1,5 +1,5 @@
 --!strict
--- driftify.luau (VISE / GTA VI 1.0.2.1)
+-- driftify.luau v0.0.1 (VISE / GTA VI 1.0.2.1)
 -- Per-car tiered Drift & Handling upgrades, native ui_kit GUI, live car stats,
 -- editable prices, and debug probes.
 --
@@ -10,12 +10,13 @@
 -- vehicle handle when no plate can be read). With "Sticky upgrades" ON (default)
 -- the tuned car keeps its own handling copy after you leave; OFF restores stock
 -- values on exit. Drift Club earns points and cash bonuses for sliding. The
--- in-game mod shop page is injected from mods\modshop\driftify.modshop.json;
+-- in-game mod shop page is injected from packages\driftify\modshop\driftify.modshop.json;
 -- this script supplies its text labels. The F5 page is kept inside the game's
 -- 360 script-sprites-per-frame budget (ui_kit draws one sprite per letter).
 --
--- Requires the packaged VISE 1.2.0 core (vise_core.dll) with the absolute
--- fCheatPowerIncrease write, fDriveBiasFront and the raw handling probe.
+-- Runs on stock VISE 1.2.x: handling memory access comes from the packaged
+-- native plugin packages\driftify\plugins\driftify-core.asi (synchronous RPC
+-- over VISE host events); vise_core.dll is not patched.
 
 local UI = require("ui_kit")
 
@@ -291,10 +292,14 @@ local CFG = {
     -- Per-car transmission mode: 0 = Stock Auto, 1 = Driftify Auto, 2 = Manual.
     -- Absent key = default (Auto when the car has a Take-Off/final_drive tier, else Stock).
     drive_modes = {} :: { [string]: number },
+    -- Per-car Driftify Auto shift RPM thresholds (defaults used when absent).
+    drive_up_rpms = {} :: { [string]: number },
+    drive_down_rpms = {} :: { [string]: number },
     cur_mkey = nil :: string?, -- identity key of the car the player is in (not saved)
     legacy_front_grip = nil :: number?, -- old global value, only used to clean it from cars (not saved)
     menu_key = "F5",
     menu_pad = 1,
+    speed_unit = 0, -- speedometer units: 0 = MPH, 1 = KM/H
     menu_keys = { "F5", "F6", "F8", "F9", "HOME", "INSERT", "END" } :: { string },
     menu_pads = {
         { label = "LB+Right", pad = { "LB", "DPAD_RIGHT" } },
@@ -359,7 +364,7 @@ local function front_grip_of(car_key: string?): number
     return GRIP_SETS.front_min
 end
 
--- In-game mod shop entries (mods\modshop\driftify.modshop.json, VISE ModShop
+-- In-game mod shop entries (packages\driftify\modshop\driftify.modshop.json, VISE ModShop
 -- engine): each upgrade owns one shop slot; its three tiers are three shop
 -- items. Item hashes are synthesized by the engine as joaat("<id>:<grade>")
 -- where id = "driftify_<upgrade id>" and grade = "t1"/"t2"/"t3".
@@ -440,6 +445,24 @@ local function final_drive_mult_of(tiers: { [string]: number }): number
     for _, u in ipairs(UPGRADES) do
         if u.id == "final_drive" then
             return u.stages[lvl].final_drive_mult or 1.0
+        end
+    end
+    return 1.0
+end
+
+-- The game's own top-speed factor (C10+0x8C, "fMaxSpeedScale"):
+-- 1 + fTopSpeedModifierPct/100. The physics update (FUN_1424e5910) divides
+-- the gearbox final drive by this factor while a top-speed % is set, so the
+-- gearing is lengthened and the car really reaches the higher top speed.
+local function top_speed_factor_of(tiers: { [string]: number }): number
+    local lvl = math.min(tiers.top_speed or 0, MAX_TIER)
+    if lvl <= 0 then
+        return 1.0
+    end
+    for _, u in ipairs(UPGRADES) do
+        if u.id == "top_speed" then
+            local pct = u.stages[lvl].top_speed_pct or 0.0
+            return math.clamp(1.0 + pct * 0.01, 0.01, 3.0)
         end
     end
     return 1.0
@@ -693,6 +716,7 @@ local function save_cfg()
         auto_apply = CFG.auto_apply, sticky = CFG.sticky,
         front_grip_unlocked = CFG.front_grip_unlocked,
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad, scans = CFG.scans,
+        speed_unit = CFG.speed_unit,
         shift_up_key = CFG.shift_up_key, shift_down_key = CFG.shift_down_key,
         shift_up_pad = CFG.shift_up_pad, shift_down_pad = CFG.shift_down_pad,
     })
@@ -738,6 +762,9 @@ local function load_cfg()
     end
     if type(t.menu_pad) == "number" and t.menu_pad == t.menu_pad then
         CFG.menu_pad = math.clamp(math.floor(t.menu_pad), 1, #CFG.menu_pads)
+    end
+    if type(t.speed_unit) == "number" then
+        CFG.speed_unit = if t.speed_unit == 1 then 1 else 0
     end
     -- Manual gear-shift bindings (keyboard + controller), must stay distinct.
     local up_key_ok = false
@@ -911,7 +938,8 @@ local function load_prices()
 end
 
 local function save_tiers()
-    pcall(vise.storage.set, TIERS_KEY, { cars = TIERS, front_grips = CFG.front_grips, drive_modes = CFG.drive_modes })
+    pcall(vise.storage.set, TIERS_KEY, { cars = TIERS, front_grips = CFG.front_grips,
+        drive_modes = CFG.drive_modes, drive_up_rpms = CFG.drive_up_rpms, drive_down_rpms = CFG.drive_down_rpms })
 end
 
 local function load_tiers()
@@ -964,6 +992,21 @@ local function load_tiers()
         for car_key, mv in pairs(t.drive_modes :: any) do
             if type(car_key) == "string" and type(mv) == "number" and mv == mv then
                 CFG.drive_modes[car_key] = math.clamp(math.floor(mv), 0, 2)
+            end
+        end
+    end
+    -- Per-car Driftify Auto shift thresholds.
+    if type(t.drive_up_rpms) == "table" then
+        for car_key, rv in pairs(t.drive_up_rpms :: any) do
+            if type(car_key) == "string" and type(rv) == "number" and rv == rv then
+                CFG.drive_up_rpms[car_key] = math.clamp(math.floor(rv / 100 + 0.5) * 100, 4000, 9000)
+            end
+        end
+    end
+    if type(t.drive_down_rpms) == "table" then
+        for car_key, rv in pairs(t.drive_down_rpms :: any) do
+            if type(car_key) == "string" and type(rv) == "number" and rv == rv then
+                CFG.drive_down_rpms[car_key] = math.clamp(math.floor(rv / 100 + 0.5) * 100, 1000, 5000)
             end
         end
     end
@@ -1290,6 +1333,85 @@ local function wallet_balance(): number
     return -1
 end
 
+-- ---------------------------------------------------------------------------
+-- Driftify core bridge (packages/driftify/plugins/driftify-core.asi)
+-- ---------------------------------------------------------------------------
+-- Stock VISE has no writable handling-block / gearbox / gear telemetry fields.
+-- The packaged driftify-core.asi plugin does those guarded memory operations
+-- and answers synchronous RPC events emitted on the script tick:
+--   request  "driftify:rpc"     { id, op, h = handle hex, f, v, o, g }
+--   response "driftify:rpc_res" { id, ok, v, r, a, b, g, c }
+-- VISE delivers native plugin events synchronously on the script tick thread,
+-- so the response is already dispatched when events.emit returns.
+local CORE = {
+    seq = 0,
+    pending = {} :: { [number]: any },
+    disabled = false,
+    warned = false,
+    calls = 0,
+}
+
+local function core_on_response(payload: any)
+    if type(payload) == "table" and type(payload.id) == "number" then
+        CORE.pending[payload.id] = payload
+    end
+end
+
+do
+    local ev = (vise :: any).events
+    if type(ev) == "table" and type(ev.on) == "function" then
+        pcall(ev.on, "driftify:rpc_res", core_on_response)
+    end
+end
+
+-- 16-byte entity handle -> 32 hex chars (lo 8 bytes then hi 8 bytes).
+-- Cached per handle string: handles are stable per vehicle instance.
+local core_hex_cache: { [any]: string } = {}
+local function handle_hex(veh: any): string?
+    if type(veh) ~= "string" or #veh ~= 16 then
+        return nil
+    end
+    local cached = core_hex_cache[veh]
+    if cached ~= nil then
+        return cached
+    end
+    local out: { string } = {}
+    for i = 1, 16 do
+        out[i] = string.format("%02x", string.byte(veh, i))
+    end
+    local hex = table.concat(out)
+    core_hex_cache[veh] = hex
+    return hex
+end
+
+local function core_call(op: string, req: { [string]: any }): { [string]: any }?
+    if CORE.disabled then
+        return nil
+    end
+    local ev = (vise :: any).events
+    if type(ev) ~= "table" or type(ev.emit) ~= "function" then
+        CORE.disabled = true
+        return nil
+    end
+    CORE.seq += 1
+    local id = CORE.seq
+    req.id = id
+    req.op = op
+    local ok_emit = pcall(ev.emit, "driftify:rpc", req)
+    local res = CORE.pending[id]
+    CORE.pending[id] = nil
+    if ok_emit and type(res) == "table" then
+        CORE.calls += 1
+        return res
+    end
+    if not CORE.warned then
+        CORE.warned = true
+        vise.log("[driftify] driftify-core plugin did not answer (packages/driftify/plugins/driftify-core.asi missing or not loaded); handling edits unavailable this session")
+    end
+    CORE.disabled = true
+    return nil
+end
+
 local function field_hash(name: string): number
     local h = FIELD_HASH[name]
     if h == nil then
@@ -1300,9 +1422,13 @@ local function field_hash(name: string): number
 end
 
 local function get_handling(veh: any, field: string): number?
-    local ok, found, val = pcall(vise.native.call, "VISE::_GET_VEHICLE_HANDLING_F32", "h,u32->b,f32", veh, field_hash(field))
-    if ok and found == true and type(val) == "number" and val == val then
-        return val
+    local h = handle_hex(veh)
+    if h == nil then
+        return nil
+    end
+    local res = core_call("get", { h = h, f = field_hash(field) })
+    if res ~= nil and res.ok == 1 and type(res.v) == "number" and res.v == res.v then
+        return res.v
     end
     return nil
 end
@@ -1311,22 +1437,30 @@ local function set_handling(veh: any, field: string, value: number): boolean
     if value ~= value or value == math.huge or value == -math.huge then
         return false
     end
-    local ok, applied = pcall(vise.native.call, "VISE::_SET_VEHICLE_HANDLING_F32", "h,u32,f32->b", veh, field_hash(field), value)
-    return ok and applied == true
+    local h = handle_hex(veh)
+    if h == nil then
+        return false
+    end
+    local res = core_call("set", { h = h, f = field_hash(field), v = value })
+    return res ~= nil and res.ok == 1
 end
 
 local function get_handling_raw(veh: any, offset: number): number?
-    local ok, found, val = pcall(vise.native.call, "VISE::_GET_VEHICLE_HANDLING_RAW_F32", "h,u32->b,f32", veh, offset)
-    if ok and found == true and type(val) == "number" and val == val then
-        return val
+    local h = handle_hex(veh)
+    if h == nil then
+        return nil
+    end
+    local res = core_call("raw", { h = h, o = offset })
+    if res ~= nil and res.ok == 1 and type(res.v) == "number" and res.v == res.v then
+        return res.v
     end
     return nil
 end
 
--- Whether the loaded vise_core.dll exposes the per-axle tyre grip fields
--- (older DLLs do not; Tire & Traction then skips them and logs a hint).
--- Cached in CFG._grip_core_level: 2 = friction multipliers + grip caps
--- available (new core DLL), 1 = six grip caps only, 0 = no grip fields.
+-- Whether the loaded driftify-core plugin exposes the per-axle tyre grip
+-- fields (old plugin builds do not; High-Speed Traction then skips them and
+-- logs a hint). Cached in CFG._grip_core_level: 2 = friction multipliers +
+-- grip caps available, 1 = six grip caps only, 0 = no grip fields.
 local function grip_core_level(veh: any): number
     local lv = CFG._grip_core_level
     if lv ~= nil then
@@ -1336,10 +1470,10 @@ local function grip_core_level(veh: any): number
         lv = 2
     elseif get_handling(veh, "fTyreGripFrontPeak") ~= nil then
         lv = 1
-        vise.log("[driftify] vise_core.dll has grip caps but no tyre friction multipliers: restart the game with the updated DLL for full Tire & Traction grip")
+        vise.log("[driftify] driftify-core plugin has grip caps but no tyre friction multipliers: reinstall packages/driftify for full High-Speed Traction grip")
     else
         lv = 0
-        vise.log("[driftify] grip fields not available in the loaded vise_core.dll: restart the game with the updated DLL (Tire & Traction grip skipped)")
+        vise.log("[driftify] grip fields not available from driftify-core plugin: check packages/driftify/plugins/driftify-core.asi (High-Speed Traction grip skipped)")
     end
     CFG._grip_core_level = lv
     return lv
@@ -1461,9 +1595,9 @@ end
 -- VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR(veh, max, min); with max = min
 -- the gearbox stays in that gear (the native clamps current + next gear right
 -- away), while the game keeps running the clutch/ratio/engine simulation.
--- Telemetry (current gear, gear count, ratio table) comes from the patched
--- vise_core.dll exports VISE::_GET_VEHICLE_GEAR / _COUNT / _RATIO; engine RPM
--- comes from the game native VEHICLE::GET_VEHICLE_ENVEFF_SCALE.
+-- Telemetry (current gear, gear count, ratio table) comes from the packaged
+-- driftify-core plugin RPC (RPC ops gear / ratio); engine RPM comes from the
+-- game native VEHICLE::GET_VEHICLE_ENVEFF_SCALE.
 -- Everything is kept on the single DRIVE table (methods as fields) so the
 -- script stays well under Luau's 200 top-level local registers.
 local DRIVE: { [string]: any } = {
@@ -1494,6 +1628,11 @@ local DRIVE: { [string]: any } = {
     cache_gear = nil,
     cache_speed = nil,
     cache_at = -1.0,
+    -- Per-car fast path for entries: handle + front-grip value that the last
+    -- successful full profile apply was written to (only used when the very
+    -- same vehicle instance is entered again).
+    applied_vk = {} :: { [string]: string },
+    applied_front = {} :: { [string]: number },
 }
 
 DRIVE.layout_of = function(bias: number?): string
@@ -1527,25 +1666,37 @@ DRIVE.mode_of = function(mkey: string?): number
 end
 
 DRIVE.get_count = function(veh: any): number?
-    local ok, n = pcall(vise.native.call, "VISE::_GET_VEHICLE_GEAR_COUNT", "h->i32", veh)
-    if ok and type(n) == "number" and n == n and n >= 2 then
-        return math.floor(n)
+    local h = handle_hex(veh)
+    if h == nil then
+        return nil
+    end
+    local res = core_call("gear", { h = h })
+    if res ~= nil and res.ok == 1 and type(res.c) == "number" and res.c == res.c and res.c >= 2 then
+        return math.floor(res.c)
     end
     return nil
 end
 
 DRIVE.get_gear = function(veh: any): number?
-    local ok, n = pcall(vise.native.call, "VISE::_GET_VEHICLE_GEAR", "h->i32", veh)
-    if ok and type(n) == "number" and n == n and n >= -1 then
-        return math.floor(n)
+    local h = handle_hex(veh)
+    if h == nil then
+        return nil
+    end
+    local res = core_call("gear", { h = h })
+    if res ~= nil and res.ok == 1 and type(res.g) == "number" and res.g == res.g and res.g >= -1 then
+        return math.floor(res.g)
     end
     return nil
 end
 
 DRIVE.get_ratio = function(veh: any, g: number): number?
-    local ok, v = pcall(vise.native.call, "VISE::_GET_VEHICLE_GEAR_RATIO", "h,i32->f32", veh, g)
-    if ok and type(v) == "number" and v == v and v > 0 then
-        return v
+    local h = handle_hex(veh)
+    if h == nil then
+        return nil
+    end
+    local res = core_call("ratio", { h = h, g = g })
+    if res ~= nil and res.ok == 1 and type(res.v) == "number" and res.v == res.v and res.v > 0 then
+        return res.v
     end
     return nil
 end
@@ -1616,7 +1767,7 @@ DRIVE.attach = function(veh: any, vkey: string, mkey: string)
         DRIVE.core_ok = false
         if not DRIVE.core_warned then
             DRIVE.core_warned = true
-            vise.log("[driftify] TRANSMISSION: updated vise_core.dll required (restart the game) - custom drivetrain inactive")
+            vise.log("[driftify] TRANSMISSION: driftify-core plugin gear telemetry unavailable (packages/driftify/plugins/driftify-core.asi) - custom drivetrain inactive")
         end
         return
     end
@@ -1641,6 +1792,14 @@ DRIVE.ratio = function(veh: any, g: number): number?
         DRIVE.ratios[g] = r
     end
     return r
+end
+
+DRIVE.up_rpm_of = function(mkey: string?): number
+    return CFG.drive_up_rpms[mkey] or DRIVE.up_rpm
+end
+
+DRIVE.down_rpm_of = function(mkey: string?): number
+    return CFG.drive_down_rpms[mkey] or DRIVE.down_rpm
 end
 
 DRIVE.predict_rpm = function(veh: any, from_g: number, to_g: number, rpm: number): number?
@@ -1807,12 +1966,14 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     if mode == 1 then
         -- Driftify Auto: upshift near the top of the rev range, downshift as
         -- revs fall (with a predicted-RPM guard so a downshift cannot over-rev).
+        local up_rpm = DRIVE.up_rpm_of(mkey)
+        local down_rpm = DRIVE.down_rpm_of(mkey)
         if rpm > 0 and clock - DRIVE.last_shift >= cooldown then
-            if want < top and rpm >= DRIVE.up_rpm then
+            if want < top and rpm >= up_rpm then
                 want += 1
-            elseif want > 1 and rpm <= DRIVE.down_rpm then
+            elseif want > 1 and rpm <= down_rpm then
                 local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
-                if pr == nil or pr <= DRIVE.up_rpm * 0.97 then
+                if pr == nil or pr <= up_rpm * 0.97 then
                     want -= 1
                 end
             end
@@ -1894,7 +2055,8 @@ DRIVE.update_speed = function(veh: any)
         speed = if ok_s and type(spd) == "number" and spd == spd and spd > 0 then spd else 0.0
         gear = DRIVE.get_gear(veh)
     end
-    local mph = math.floor((speed or 0.0) * 2.236936 + 0.5)
+    local unit_value = if CFG.speed_unit == 1 then (speed or 0.0) * 3.6 else (speed or 0.0) * 2.236936
+    local unit_label = if CFG.speed_unit == 1 then "KM/H" else "MPH"
     local gear_str = "-"
     if gear ~= nil then
         if gear == 0 then
@@ -1908,7 +2070,7 @@ DRIVE.update_speed = function(veh: any)
         mkey = menu_key(veh, CUR_MH)
     end
     local mode = DRIVE.mode_of(mkey)
-    local val = string.format("%d MPH", mph)
+    local val = string.format("%d %s", math.floor(unit_value + 0.5), unit_label)
     local l1 = string.format("Gear %s", gear_str)
     local l2 = string.format("%s | %s", DRIVE.mode_short[mode + 1], DRIVE.layout or "?")
     if HUD.speed_val ~= val or HUD.speed_l1 ~= l1 or HUD.speed_l2 ~= l2 then
@@ -1961,6 +2123,14 @@ CFG.sync_trans_ui = function()
         local gr = menu:get("trans_gear")
         if gr ~= nil then
             gr.text = gear_text
+        end
+        local urpm = menu:get("shift_up_rpm")
+        if urpm ~= nil then
+            urpm.value = DRIVE.up_rpm_of(mkey)
+        end
+        local drpm = menu:get("shift_down_rpm")
+        if drpm ~= nil then
+            drpm.value = DRIVE.down_rpm_of(mkey)
         end
         local uk = menu:get("shift_up_key")
         if uk ~= nil then
@@ -2148,7 +2318,19 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
         end
     end
     sync_field("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
-    sync_field("fFinalDriveRatio", p.final_drive, 0.1, 20.0)
+    -- The gearbox field is the physical final drive (stock x Take-Off) divided
+    -- by the game's top-speed factor (C10+0x8C). Read the factor now, after
+    -- sync_top_speed_pct: right after a pct change it still holds the previous
+    -- factor, and the physics tick (FUN_1424e5910) re-divides the ratio by the
+    -- new/old factor itself. The watcher below keeps the product invariant.
+    local fd_field = p.final_drive
+    if type(fd_field) == "number" then
+        local m_live = get_handling(veh, "fMaxSpeedScale")
+        if type(m_live) == "number" and m_live == m_live and m_live >= 0.05 then
+            fd_field = math.clamp(fd_field / m_live, 0.1, 20.0)
+        end
+    end
+    sync_field("fFinalDriveRatio", fd_field, 0.1, 20.0)
 
     -- Reduce-grip flag: only call the native on a state change for this vehicle.
     total += 1
@@ -2204,13 +2386,8 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
     end
     local prof = profile_from_tiers(mkey, mh, tiers)
     DRIVE.layout = DRIVE.layout_of(prof.drive_bias)
-    -- Scale the Take-Off final drive from the ratio the gearbox actually
-    -- derives at the moment (FD.base) when known, not from the first-visit
-    -- stock value, so tier changes never compound stale ratios.
     local fd_mult = final_drive_mult_of(tiers)
-    if fd_mult > 1.0 and FD.base[vkey] ~= nil then
-        prof.final_drive = math.clamp((FD.base[vkey] :: number) * fd_mult, 0.1, 20.0)
-    end
+    local ts_factor = top_speed_factor_of(tiers)
     local had_drift = get_slot_item(veh, RACE_PREP_SLOT) == DRIFT_ITEM
     local okn, total, mism = apply_and_log(veh, prof, reason, mh)
     if prof.drift_item == true and not had_drift then
@@ -2220,8 +2397,15 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
         DRIFT_ADDED[mkey] = nil
     end
     APPLIED_TIERS[mkey] = tiers
+    if #mism == 0 then
+        DRIVE.applied_vk[mkey] = vkey
+        DRIVE.applied_front[mkey] = CFG.front_grips[mkey]
+    end
     FD.mult[vkey] = fd_mult
-    FD.target[vkey] = if fd_mult > 1.0 then prof.final_drive else nil
+    -- FD.target is the desired physical final drive (base product). The tick
+    -- watcher keeps (stored final drive x max-speed factor) equal to it.
+    FD.target[vkey] = if fd_mult > 1.0 or ts_factor > 1.0 + 1e-6 then prof.final_drive else nil
+    FD.base[vkey] = prof.final_drive
     return okn, total, mism
 end
 
@@ -2242,6 +2426,7 @@ local function revert_active(reason: string)
     local drift_added = mkey ~= nil and DRIFT_ADDED[mkey] == true
     if mkey ~= nil then
         APPLIED_TIERS[mkey] = nil
+        DRIVE.applied_vk[mkey] = nil
         DRIFT_ADDED[mkey] = nil
     end
     FD.mult[vkey] = nil
@@ -2695,6 +2880,8 @@ local function reset_car_tiers()
     LAST_VEH = veh
     CUR_TIERS = {}
     APPLIED_TIERS[mkey] = nil
+    DRIVE.applied_vk[mkey] = nil
+    DRIVE.applied_front[mkey] = nil
     DRIFT_ADDED[mkey] = nil
     FD.mult[vkey] = nil
     FD.target[vkey] = nil
@@ -2796,10 +2983,23 @@ local function make_options_menu(): any
         set_status("Controller menu key: " .. b.label)
     end, { id = "menu_pad", badge = (CFG.menu_pads[CFG.menu_pad] or CFG.menu_pads[1]).label,
            desc = "Cycles the controller combo that opens and closes Driftify." })
+    local units_row: any
+    units_row = UI.action("Speed units", function()
+        CFG.speed_unit = (CFG.speed_unit + 1) % 2
+        save_cfg()
+        units_row.badge = if CFG.speed_unit == 1 then "KM/H" else "MPH"
+        local live = CFG.options_menu:get("speed_units")
+        if live ~= nil then
+            live.badge = units_row.badge
+        end
+        set_status("Speed units: " .. units_row.badge)
+    end, { id = "speed_units", badge = if CFG.speed_unit == 1 then "KM/H" else "MPH",
+           desc = "Speedometer units: MPH or KM/H." })
     return UI.menu("Options", {
         reset_row,
         key_row,
         pad_row,
+        units_row,
         UI.toggle("Auto-apply on entry", CFG.auto_apply, function(on: boolean)
             CFG.auto_apply = on
             save_cfg()
@@ -2857,6 +3057,46 @@ local function make_trans_menu(): any
         end
     end, { id = "trans_mode", desc = "Stock Auto, Driftify Auto, or Manual (E/Q or D-pad Up/Down)." })
     local gear_row = UI.info("Gear", "-", { id = "trans_gear", desc = "Current gear / mode for this car." })
+    local up_rpm_row = UI.slider("Upshift RPM", {
+        id = "shift_up_rpm",
+        min = 4000, max = 9000, step = 100,
+        value = DRIVE.up_rpm_of(CFG.cur_mkey),
+        format = "%d",
+        desc = "Driftify Auto upshift RPM (per car).",
+    }, function(v: number)
+        local veh = get_current_vehicle()
+        local mh = if veh ~= nil then get_model_hex(veh) else nil
+        if veh == nil or mh == nil then
+            set_status("Get into a vehicle first")
+            CFG.sync_trans_ui()
+            return
+        end
+        local mkey = menu_key(veh, mh)
+        CFG.drive_up_rpms[mkey] = math.clamp(math.floor(v / 100 + 0.5) * 100, 4000, 9000)
+        save_tiers()
+        CFG.sync_trans_ui()
+        set_status(string.format("Upshift RPM: %d", CFG.drive_up_rpms[mkey]))
+    end)
+    local down_rpm_row = UI.slider("Downshift RPM", {
+        id = "shift_down_rpm",
+        min = 1000, max = 5000, step = 100,
+        value = DRIVE.down_rpm_of(CFG.cur_mkey),
+        format = "%d",
+        desc = "Driftify Auto downshift RPM (per car).",
+    }, function(v: number)
+        local veh = get_current_vehicle()
+        local mh = if veh ~= nil then get_model_hex(veh) else nil
+        if veh == nil or mh == nil then
+            set_status("Get into a vehicle first")
+            CFG.sync_trans_ui()
+            return
+        end
+        local mkey = menu_key(veh, mh)
+        CFG.drive_down_rpms[mkey] = math.clamp(math.floor(v / 100 + 0.5) * 100, 1000, 5000)
+        save_tiers()
+        CFG.sync_trans_ui()
+        set_status(string.format("Downshift RPM: %d", CFG.drive_down_rpms[mkey]))
+    end)
     local up_key_row = UI.action("Shift up key", function()
         CFG.shift_up_key = DRIVE.cycle_key(CFG.shift_up_key, CFG.shift_down_key)
         save_cfg()
@@ -2887,7 +3127,7 @@ local function make_trans_menu(): any
            desc = "Cycles the controller button for Manual downshifts." })
     CFG.ui_trans_mode = mode_row
     CFG.ui_trans_gear = gear_row
-    return UI.menu("Transmission", { mode_row, gear_row, up_key_row, down_key_row, up_pad_row, down_pad_row })
+    return UI.menu("Transmission", { mode_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row })
 end
 
 local function make_drift_rows(): { any }
@@ -3277,7 +3517,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded (per-vehicle tiered upgrades v5, F5) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.0.1 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms = (vise :: any).modshop
         if type(ms) == "table" and type(ms.status) == "function" then
@@ -3412,7 +3652,36 @@ vise.on_tick(function(dt: number)
                 CUR_TIERS = eff
                 local fg_val = if CFG.front_grip_unlocked then front_grip_of(mkey) else GRIP_SETS.front_min
                 apply_t0 = CFG.now_ms()
-                if has_tiers(eff) and (shop_any or CFG.auto_apply) then
+                local cached_apply = false
+                local expected: any = nil
+                -- Fast path: this exact vehicle instance already has the very
+                -- same profile applied. Re-entering it does not need another
+                -- full read/write/readback sweep of every handling field.
+                if DRIVE.applied_vk[mkey] == vk and APPLIED_TIERS[mkey] ~= nil
+                    and same_tiers(APPLIED_TIERS[mkey], eff)
+                    and DRIVE.applied_front[mkey] == CFG.front_grips[mkey]
+                    and (has_tiers(eff) or fg_val > GRIP_SETS.front_min + 1e-6) then
+                    expected = profile_from_tiers(mkey, mh, eff)
+                    local live_power = get_handling(veh, "fCheatPowerIncrease")
+                    if live_power ~= nil and close_enough(live_power, expected.power) then
+                        cached_apply = expected.drift_item ~= true or get_slot_item(veh, RACE_PREP_SLOT) == DRIFT_ITEM
+                    end
+                end
+                if cached_apply then
+                    -- Keep the final-drive watcher armed (the game can re-derive
+                    -- that ratio at gearbox re-init), but skip the profile sweep.
+                    local fd_mult = final_drive_mult_of(eff)
+                    local ts_factor = top_speed_factor_of(eff)
+                    FD.mult[vk] = fd_mult
+                    FD.target[vk] = if fd_mult > 1.0 or ts_factor > 1.0 + 1e-6 then expected.final_drive else nil
+                    FD.base[vk] = expected.final_drive
+                    if has_tiers(eff) then
+                        set_status(string.format("%s %d/%d cached", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER))
+                    else
+                        set_status("Front Grip cached")
+                    end
+                    vise.log(string.format("[driftify] SKIP_APPLY model=%s (same instance, same profile)", tostring(mh)))
+                elseif has_tiers(eff) and (shop_any or CFG.auto_apply) then
                     local okn, total, mism = apply_for_current(veh, mh, vk, if shop_any then "SHOP_APPLY" else "AUTO_APPLY")
                     if #mism == 0 then
                         set_status(string.format("%s %d/%d applied %d/%d", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER, okn, total))
@@ -3621,25 +3890,23 @@ vise.on_tick(function(dt: number)
             DRIVE.update(veh, vk, CFG.cur_mkey)
         end
 
-        -- Take-Off Acceleration: keep the final drive at the tier multiplier
-        -- even if the game re-derives the gearbox ratio.
+        -- Final-drive watcher (Take-Off + Top Speed): the stored gearbox
+        -- ratio must stay (stock x Take-Off) / (game max-speed factor).
+        -- The game re-derives the raw ratio at gearbox re-init, which would
+        -- undo both the Take-Off shorter drive and the Top Speed gearing.
         FD.watch += dt
         if FD.watch >= 0.05 then
             FD.watch = 0.0
-            local mult = FD.mult[vk]
-            if mult ~= nil and mult > 1.0 then
+            local base_fd = FD.target[vk]
+            if base_fd ~= nil and base_fd > 0 then
                 local cur = get_handling(veh, "fFinalDriveRatio")
-                if cur ~= nil then
-                    local target = FD.target[vk]
-                    if target == nil or math.abs(cur - target) > 0.01 then
-                        -- The game re-derived the gearbox ratio: remember it as the
-                        -- baseline and re-apply tier_mult x it.
-                        FD.base[vk] = cur
-                        local want = math.clamp(cur * mult, 0.1, 20.0)
+                local mfac = get_handling(veh, "fMaxSpeedScale")
+                if cur ~= nil and mfac ~= nil and mfac > 0.05 then
+                    local want = math.clamp(base_fd / mfac, 0.1, 20.0)
+                    if math.abs(cur - want) > 0.01 then
                         if set_handling(veh, "fFinalDriveRatio", want) then
-                            FD.target[vk] = want
-                            vise.log(string.format("[driftify] FINAL DRIVE re-applied: %.3f -> %.3f (x%.2f)",
-                                cur, want, mult))
+                            vise.log(string.format("[driftify] FINAL DRIVE re-applied: %.3f -> %.3f (base %.3f / max-speed x%.2f)",
+                                cur, want, base_fd, mfac))
                         end
                     end
                 end
@@ -3867,10 +4134,10 @@ vise.on_tick(function(dt: number)
         DBG.pending_biastest = false
         if veh ~= nil then
             local before = get_handling_raw(veh, 0x084)
-            local ok_w, applied = pcall(vise.native.call, "VISE::_SET_VEHICLE_HANDLING_F32", "h,u32,f32->b", veh, field_hash("fDriveBiasFront"), 0.5)
+            local applied = set_handling(veh, "fDriveBiasFront", 0.5)
             local after = get_handling_raw(veh, 0x084)
             vise.log(string.format("[driftify] BIASTEST off=0x084 before=%s write=0.5 ok=%s applied=%s after=%s",
-                fmt_opt(before, "%.4f"), tostring(ok_w), tostring(applied), fmt_opt(after, "%.4f")))
+                fmt_opt(before, "%.4f"), tostring(applied), tostring(applied), fmt_opt(after, "%.4f")))
             set_status(string.format("Bias 0.5: %s -> %s", fmt_opt(before, "%.2f"), fmt_opt(after, "%.2f")))
         end
     end

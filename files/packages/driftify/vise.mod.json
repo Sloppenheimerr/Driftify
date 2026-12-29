@@ -1,0 +1,10 @@
+{
+  "schema": "vise.mod.v1",
+  "id": "driftify",
+  "name": "Driftify",
+  "version": "0.0.1",
+  "entry": "scripts/driftify.luau",
+  "plugins": ["plugins/driftify-core.asi"],
+  "modshop": ["modshop/driftify.modshop.json"],
+  "load_order": 0
+}
