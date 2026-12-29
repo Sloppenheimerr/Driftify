@@ -1,5 +1,7 @@
 # Driftify — source
 
+Discord: PimpinOverSimpin
+
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
 (Vodka Continued). Version **0.0.1**.
 
