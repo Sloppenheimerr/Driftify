@@ -495,21 +495,26 @@ local CLUB = { points = 0, rank = 1, best_combo = 0, earned = 0 }
 local RUN = {
     banked = 0, combo = 0, combo_dist = 0.0, combo_time = 0.0, combo_mult = 1.0,
     combo_hold = 0.0, sample = 0.0, drifting = false, slip_hold = 0.0,
+    angle_mult = 1.0, cur_slip = 0.0, peak_slip = 0.0, angle_sum = 0.0, angle_dist = 0.0,
+    ANGLE_FULL = 60.0, ANGLE_BONUS_MAX = 2.0,
 }
 local club_elapsed = 0.0
 -- Drift scoring: there is no real speed limit (slow drifting counts). Points
 -- come from the distance slid; the longer the continuous slide, the bigger the
--- multiplier (+0.5x every 15 m, capped at x5 = 120 m).
+-- distance multiplier (+0.5x every 15 m, capped at x5 = 120 m), and the deeper
+-- the slip angle the bigger the angle bonus (x1.0 at 20 deg up to x2.0 at 60+).
+-- A drift only starts after holding at least 20 deg for 0.15 s, and once the
+-- angle drops below that the combo has only a short 0.6 s grace to recover.
 local DRIFT_MIN_SPEED = 1.2    -- m/s (~4 km/h): slow donut/circle slides keep counting
-local DRIFT_MIN_SLIP = 12.0    -- degrees between heading and velocity (must be at least a 12 degree angle)
+local DRIFT_MIN_SLIP = 20.0    -- degrees between heading and velocity: deeper angle to start and hold
 local DRIFT_MAX_SLIP = 172.0   -- allow deep donut/spin angles (only straight reversing ~180 is excluded)
-local DRIFT_ENTER_HOLD = 0.10  -- seconds the slip must stay >= 12 deg before a drift starts scoring
-local DRIFT_BANK_HOLD = 1.6    -- seconds after the slide ends before banking (grace for circle transitions)
+local DRIFT_ENTER_HOLD = 0.15  -- seconds the slip must stay >= 20 deg before a drift starts scoring
+local DRIFT_BANK_HOLD = 0.6    -- seconds after the slide ends before banking (short straight grace)
 local DRIFT_SAMPLE_DT = 0.05   -- sample the car at 20 Hz
 local DRIFT_MULT_STEP = 15.0   -- metres of continuous slide per multiplier step
 local DRIFT_MULT_INC = 0.5     -- multiplier added per step
 local DRIFT_MULT_MAX = 5.0     -- multiplier cap (reached at 120 m)
-local DRIFT_PTS_PER_M = 10.0   -- base points per metre slid (before multiplier)
+local DRIFT_PTS_PER_M = 10.0   -- base points per metre slid (before multipliers)
 -- A slide shorter than this is just normal cornering noise: it is dropped
 -- silently instead of popup + log for every tiny slip.
 local DRIFT_MIN_BANK_M = 1.0
@@ -887,6 +892,13 @@ local function drift_mult_of(dist: number): number
     return math.min(1.0 + steps * DRIFT_MULT_INC, DRIFT_MULT_MAX)
 end
 
+-- Skill angle bonus: x1.0 at the 20 deg entry angle, rising smoothly to x2.0
+-- at 60+ deg. Deeper, more committed slides pay more per metre.
+RUN.angle_mult_of = function(slip: number): number
+    local t = math.clamp((slip - DRIFT_MIN_SLIP) / (RUN.ANGLE_FULL - DRIFT_MIN_SLIP), 0.0, 1.0)
+    return 1.0 + t * (RUN.ANGLE_BONUS_MAX - 1.0)
+end
+
 -- The status row is part of the F5 page, so its text is kept short: the game
 -- allows 360 script sprites per frame and ui_kit draws one sprite per letter.
 -- The full message always goes to vise.log.
@@ -1118,11 +1130,18 @@ local function bank_combo()
     local pts = math.floor(RUN.combo)
     local dist = RUN.combo_dist
     local mult = RUN.combo_mult
+    local peak = RUN.peak_slip
+    local avg = if RUN.angle_dist > 0.0 then RUN.angle_sum / RUN.angle_dist else 0.0
     RUN.combo = 0
     RUN.combo_dist = 0.0
     RUN.combo_time = 0.0
     RUN.combo_mult = 1.0
     RUN.combo_hold = 0.0
+    RUN.angle_mult = 1.0
+    RUN.cur_slip = 0.0
+    RUN.peak_slip = 0.0
+    RUN.angle_sum = 0.0
+    RUN.angle_dist = 0.0
     if pts <= 0 or dist < DRIFT_MIN_BANK_M then
         return
     end
@@ -1143,7 +1162,7 @@ local function bank_combo()
         end
     end
     save_club()
-    vise.log(string.format("[driftify] DRIFT BANK +%d pts dist=%.1fm mult=%.1f career=%d", pts, dist, mult, CLUB.points))
+    vise.log(string.format("[driftify] DRIFT BANK +%d pts dist=%.1fm mult=%.1f peak=%.0f avg=%.0f career=%d", pts, dist, mult, peak, avg, CLUB.points))
     if ranked_reward > 0 then
         local r = CLUB_RANKS[CLUB.rank]
         local nxt = CLUB_RANKS[CLUB.rank + 1]
@@ -1151,16 +1170,17 @@ local function bank_combo()
             then string.format("Next: %d pts to %s (+%s)", math.max(0, nxt.at - CLUB.points), nxt.name, money(nxt.reward))
             else "Max rank reached"
         drift_banner(string.format("RANK UP: %s", string.upper(r.name)), "+" .. money(ranked_reward), {
-            string.format("%.0f m slide  |  x%.1f  |  +%d pts", dist, mult, pts),
+            string.format("%.0f m slide  |  x%.1f  |  Peak %.0f deg", dist, mult, peak),
+            string.format("Avg %.0f deg  |  +%d pts", avg, pts),
             tail,
         }, 4.0)
         set_status(string.format("Rank up: %s +%s", r.name, money(ranked_reward)))
     else
         drift_banner("DRIFT BANKED", string.format("+%d PTS", pts), {
-            string.format("%.0f m slide  |  x%.1f multiplier", dist, mult),
-            string.format("Career: %d pts  |  Best: %d pts", CLUB.points, CLUB.best_combo),
+            string.format("%.0f m slide  |  x%.1f  |  Peak %.0f deg", dist, mult, peak),
+            string.format("Avg %.0f deg  |  Career: %d pts  |  Best: %d pts", avg, CLUB.points, CLUB.best_combo),
         }, 3.0)
-        set_status(string.format("Banked +%d pts (%.0f m, x%.1f)", pts, dist, mult))
+        set_status(string.format("Banked +%d pts (%.0f m, x%.1f, %.0f deg avg)", pts, dist, mult, avg))
     end
 end
 
@@ -2848,7 +2868,7 @@ local function leave_vehicle(reason: string)
     -- car is left.
     DRIVE.detach(LAST_VEH)
     CFG.assist.reset()
-    if RUN.combo_dist >= DRIFT_MIN_BANK_M then
+    if RUN.combo_dist > 0.0 or RUN.combo > 0.0 then
         bank_combo()
     end
     RUN.sample = 0.0
@@ -3079,7 +3099,7 @@ local function sync_club_ui()
     local r_combo = list_club:get("club_combo")
     if r_combo ~= nil then
         if RUN.combo_dist >= DRIFT_MIN_BANK_M and RUN.combo >= 1.0 then
-            r_combo.text = string.format("+%d pts  x%.1f  %.0f m", math.floor(RUN.combo), RUN.combo_mult, RUN.combo_dist)
+            r_combo.text = string.format("+%d pts  x%.1f  %.0f m  %.0f deg", math.floor(RUN.combo), RUN.combo_mult, RUN.combo_dist, RUN.cur_slip)
         else
             r_combo.text = "0 pts"
         end
@@ -3780,8 +3800,8 @@ local function make_club_rows(): { any }
         UI.info("Rank", "-", { id = "club_rank", desc = "Earn Drift Points by drifting; every rank pays cash." }),
         UI.info("Career", "0 pts", { id = "club_points", desc = "All Drift Points banked so far." }),
         UI.info("Next", "-", { id = "club_next" }),
-        UI.info("Combo", "0 pts", { id = "club_combo", desc = string.format("Grows while you slide; banks %.1f s after the slide ends.", DRIFT_BANK_HOLD) }),
-        UI.info("Multiplier", "x1.0", { id = "club_mult", desc = "No speed limit: +0.5x per 15 m of one slide, up to x5." }),
+        UI.info("Combo", "0 pts", { id = "club_combo", desc = string.format("Grows while sliding at 20+ deg; deeper angles pay more. Banks %.1f s after the slide ends.", DRIFT_BANK_HOLD) }),
+        UI.info("Multiplier", "x1.0", { id = "club_mult", desc = "Distance: +0.5x per 15 m, up to x5. Angle adds up to x2.0." }),
         UI.info("Best", "0 pts", { id = "club_best", desc = "Biggest single banked combo." }),
         UI.info("Earned", "$0", { id = "club_earned", desc = "Cash bonuses paid by Drift Club ranks." }),
         UI.action("Bank combo now", function()
@@ -4387,18 +4407,26 @@ vise.on_tick(function(dt: number)
                         local signed = if cross >= 0.0 then slip else -slip
                         if slip >= DRIFT_MIN_SLIP and slip <= DRIFT_MAX_SLIP then
                             in_slip = true
+                            RUN.cur_slip = slip
                             RUN.slip_hold += step
                             -- A drift only starts after the angle has held at
-                            -- 12+ degrees for DRIFT_ENTER_HOLD (wheelspin / kerb
-                            -- twitches are shorter). Once a combo exists, any
-                            -- sample at 12+ degrees counts.
+                            -- 20+ degrees for DRIFT_ENTER_HOLD (wheelspin / kerb
+                            -- twitches are shorter). Once a combo exists, only
+                            -- samples at 20+ degrees keep it growing.
                             if RUN.slip_hold >= DRIFT_ENTER_HOLD or RUN.combo_dist > 0.0 then
                                 drifting = true
                                 local d = hspd * step
+                                local am = RUN.angle_mult_of(slip)
+                                RUN.angle_mult = am
                                 RUN.combo_dist += d
                                 RUN.combo_time += step
                                 RUN.combo_mult = drift_mult_of(RUN.combo_dist)
-                                RUN.combo += d * DRIFT_PTS_PER_M * RUN.combo_mult
+                                RUN.combo += d * DRIFT_PTS_PER_M * RUN.combo_mult * am
+                                RUN.angle_sum += slip * d
+                                RUN.angle_dist += d
+                                if slip > RUN.peak_slip then
+                                    RUN.peak_slip = slip
+                                end
                             end
                         end
                         if slip <= CFG.assist.MAX_SLIP then
@@ -4461,17 +4489,18 @@ vise.on_tick(function(dt: number)
             local m = RUN.combo_mult
             local mult_line
             if m >= DRIFT_MULT_MAX then
-                mult_line = string.format("Max multiplier x%.1f", DRIFT_MULT_MAX)
+                mult_line = string.format("Max dist multiplier x%.1f", DRIFT_MULT_MAX)
             else
                 local next_at = (math.floor(RUN.combo_dist / DRIFT_MULT_STEP) + 1) * DRIFT_MULT_STEP
-                mult_line = string.format("Next x%.1f at %.0f m",
+                mult_line = string.format("Next dist x%.1f at %.0f m",
                     math.min(m + DRIFT_MULT_INC, DRIFT_MULT_MAX), next_at)
             end
             drift_panel:set({
                 title = "DRIFT COMBO",
-                value = string.format("+%d PTS  x%.1f", math.floor(RUN.combo), m),
+                value = string.format("+%d PTS", math.floor(RUN.combo)),
                 lines = {
-                    string.format("%.0f m slid  |  %.1f s", RUN.combo_dist, RUN.combo_time),
+                    string.format("Slip %.0f deg  |  Angle x%.2f", RUN.cur_slip, RUN.angle_mult),
+                    string.format("%.0f m slid  |  %.1f s  |  Dist x%.1f", RUN.combo_dist, RUN.combo_time, m),
                     mult_line,
                 },
                 accent = true,

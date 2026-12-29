@@ -5,6 +5,30 @@ Official mod version: **0.0.1**. Newest entries are on top.
 
 ---
 
+## 2026-12-29 — Drift scoring rework: deeper angles, skill bonus, live slip angle
+
+### Changed
+- **Deeper angle required to start and hold a drift:** minimum slip angle raised
+  **12° -> 20°**, entry hold raised **0.10 s -> 0.15 s**, and the combo keeps
+  growing only while the angle stays at 20°+.
+- **Straight-line grace shortened:** combo banks **0.6 s** after the angle drops
+  below 20° / the slide ends (was **1.6 s**), so straight driving no longer
+  carries a combo for ages.
+- **Angle skill multiplier:** points now = metres slid x distance multiplier x
+  **angle multiplier** (**x1.00 at 20° rising smoothly to x2.00 at 60°+**).
+  Deeper, committed slides pay substantially more per metre.
+- **Live slip angle on screen:** the Drift HUD panel now shows
+  `Slip 34 deg  |  Angle x1.35`, `22 m slid  |  4.2 s  |  Dist x1.5` and the
+  next distance milestone. The value line is `+PTS`; the banked/rank-up banner
+  now reports **Peak** and **Avg** angle for the combo.
+- **Club tab:** Combo row shows the live slip angle; descriptions document the
+  20° gate and angle bonus. Log line adds `peak=.. avg=..`.
+- Offline tests updated/added for the 20° gate, angle HUD, angle bonus
+  (deep 55° pays >1.3x shallow 22°), 0.6 s straight grace and the new banner;
+  `run_test` and `run_migrate` pass (`RESULT failures=0`).
+
+---
+
 ## 2026-12-29 — Drift Kit tiers clarified; T2/T3 WIP; smoother gear hold
 
 ### Changed

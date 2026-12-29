@@ -1071,16 +1071,16 @@ check(storage["driftify_club_v1"] == nil, "no club save yet")
 local wallet_before_drift = wallet
 hints = {}
 notices = {}
--- angle gate: 11 deg at speed does not score; 12.5 deg does (after the 0.1 s hold)
+-- angle gate: 19 deg at speed does not score; 20.5 deg does (after the 0.15 s hold)
 world.speed = 5.0
-world.slip_deg = 11.0
-tick(100) -- 1.6 s at 11 deg
-check(club:get("club_combo").text == "0 pts", "11 deg slide does not count (needs >= 12): " .. tostring(club:get("club_combo").text))
-check(UI.__panel.visible == false, "no drift HUD panel below 12 deg")
-world.slip_deg = 12.5
-tick(40) -- 0.64 s at 12.5 deg -> enters after 0.1 s hold and starts counting
-check(club:get("club_combo").text ~= "0 pts" or tostring(UI.__panel.value):find("PTS") ~= nil, "12.5 deg slide counts (panel=" .. tostring(UI.__panel.value) .. ", row=" .. tostring(club:get("club_combo").text) .. ")")
-check(UI.__panel.visible == true, "drift HUD panel shows at 12.5 deg")
+world.slip_deg = 19.0
+tick(100) -- 1.6 s at 19 deg
+check(club:get("club_combo").text == "0 pts", "19 deg slide does not count (needs >= 20): " .. tostring(club:get("club_combo").text))
+check(UI.__panel.visible == false, "no drift HUD panel below 20 deg")
+world.slip_deg = 20.5
+tick(40) -- 0.64 s at 20.5 deg -> enters after 0.15 s hold and starts counting
+check(club:get("club_combo").text ~= "0 pts" or tostring(UI.__panel.value):find("PTS") ~= nil, "20.5 deg slide counts (panel=" .. tostring(UI.__panel.value) .. ", row=" .. tostring(club:get("club_combo").text) .. ")")
+check(UI.__panel.visible == true, "drift HUD panel shows at 20.5 deg")
 world.speed = 5.0 -- 18 km/h: slow drift
 world.slip_deg = 30.0
 tick(260) -- ~4.1 s at 5 m/s -> ~20 m slid
@@ -1090,16 +1090,17 @@ check(club:get("club_mult").text:find("x1.5") ~= nil, "multiplier row x1.5: " ..
 check(storage["driftify_club_v1"] == nil, "combo not banked while still sliding")
 check(UI.__panel ~= nil and UI.__panel.visible == true, "drift HUD panel shown while sliding (ui_kit sprites)")
 check(tostring(UI.__panel.title):find("DRIFT") ~= nil, "drift HUD title: " .. tostring(UI.__panel.title))
-check(tostring(UI.__panel.value):find("PTS") ~= nil and tostring(UI.__panel.value):find("x1.5") ~= nil, "drift HUD value shows pts + x1.5: " .. tostring(UI.__panel.value))
-check(tostring(UI.__panel.lines[1]):find("m slid") ~= nil, "drift HUD line 1 shows distance + time: " .. tostring(UI.__panel.lines[1]))
-check(tostring(UI.__panel.lines[2]):find("Next x") ~= nil and tostring(UI.__panel.lines[2]):find(" at ") ~= nil, "drift HUD line 2 shows next milestone distance: " .. tostring(UI.__panel.lines[2]))
+check(tostring(UI.__panel.value):find("PTS") ~= nil, "drift HUD value shows pts: " .. tostring(UI.__panel.value))
+check(tostring(UI.__panel.lines[1]):find("Slip 30 deg") ~= nil and tostring(UI.__panel.lines[1]):find("Angle x1.25") ~= nil, "drift HUD line 1 shows live slip angle + angle multiplier: " .. tostring(UI.__panel.lines[1]))
+check(tostring(UI.__panel.lines[2]):find("m slid") ~= nil and tostring(UI.__panel.lines[2]):find("Dist x1.5") ~= nil, "drift HUD line 2 shows distance/time + distance multiplier: " .. tostring(UI.__panel.lines[2]))
+check(tostring(UI.__panel.lines[3]):find("Next dist x") ~= nil and tostring(UI.__panel.lines[3]):find(" at ") ~= nil, "drift HUD line 3 shows next distance milestone: " .. tostring(UI.__panel.lines[3]))
 check(#hints == 0, "live drift HUD uses ui_kit sprites, no game hint box")
 world.speed = 0.0
 world.slip_deg = 0.0
 tick(140) -- 2.24 s after the slide ends -> banks and the 0.5 s Club UI sync runs
 check(storage["driftify_club_v1"] ~= nil, "club saved after banking")
 local banked_slow = storage["driftify_club_v1"].points
-check(banked_slow >= 200 and banked_slow < 300, "slow 20 m slide banked ~222 pts: " .. tostring(banked_slow))
+check(banked_slow >= 280 and banked_slow < 450, "slow ~22 m slide banked with angle bonus (~330 pts): " .. tostring(banked_slow))
 check(storage["driftify_club_v1"].rank == 1, "rank stays 1 (Nobody) below 100,000 pts: " .. tostring(storage["driftify_club_v1"].rank))
 check(wallet == wallet_before_drift, "no rank reward before 100,000 pts: " .. tostring(wallet_before_drift) .. " -> " .. tostring(wallet))
 check(club:get("club_rank").text == "Nobody", "club rank row Nobody: " .. tostring(club:get("club_rank").text))
@@ -1110,14 +1111,15 @@ check(tostring(club:get("club_next").desc):find("clutch kick") ~= nil, "next ran
 check(club:get("club_best").text ~= "0 pts", "best combo recorded: " .. tostring(club:get("club_best").text))
 check(UI.__panel.visible == true and tostring(UI.__panel.title):find("BANKED") ~= nil, "banked banner in drift HUD panel: " .. tostring(UI.__panel.title))
 check(tostring(UI.__panel.value):find("PTS") ~= nil, "banked banner shows points: " .. tostring(UI.__panel.value))
-check(tostring(UI.__panel.lines[1]):find("m slide") ~= nil and tostring(UI.__panel.lines[1]):find("x") ~= nil, "bank banner shows length + multiplier: " .. tostring(UI.__panel.lines[1]))
+check(tostring(UI.__panel.lines[1]):find("m slide") ~= nil and tostring(UI.__panel.lines[1]):find("x") ~= nil and tostring(UI.__panel.lines[1]):find("Peak") ~= nil, "bank banner shows length + multiplier + peak angle: " .. tostring(UI.__panel.lines[1]))
+check(tostring(UI.__panel.lines[2]):find("Avg") ~= nil, "bank banner shows average angle: " .. tostring(UI.__panel.lines[2]))
 check(#notices == 0 and #hints == 0, "no game HUD message or toast posted (ui_kit sprites only)")
--- longer slide -> bigger multiplier (x2.5 at 48 m) and multiple rank ups
+-- longer slide -> bigger multiplier (x2.5 at 45 m) and multiple rank ups
 local wallet_before_long = wallet
 world.speed = 10.0
 world.slip_deg = 25.0
-tick(320) -- 5.12 s at 10 m/s -> ~50 m slid (0.5 s Club row sync crosses 45 m)
-check(club:get("club_mult").text:find("x2.5") ~= nil, "multiplier grows to x2.5 at ~48 m: " .. tostring(club:get("club_mult").text))
+tick(360) -- 5.76 s at 10 m/s -> ~55 m slid (0.5 s Club row sync crosses 45 m)
+check(club:get("club_mult").text:find("x2.5") ~= nil, "multiplier grows to x2.5 at ~45+ m: " .. tostring(club:get("club_mult").text))
 world.speed = 0.0
 world.slip_deg = 0.0
 tick(100)
@@ -1145,6 +1147,30 @@ local pts_before_manual = storage["driftify_club_v1"].points
 club:get("club_bank").on_select()
 tick(1)
 check(storage["driftify_club_v1"].points > pts_before_manual, "Bank now button banks combo: " .. tostring(pts_before_manual) .. " -> " .. tostring(storage["driftify_club_v1"].points))
+
+-- 15b. Deeper angle pays more per metre; short straight grace (~0.6 s) banks faster.
+function test_angle_15b()
+    local p0 = storage["driftify_club_v1"].points
+    world.speed = 5.0
+    world.slip_deg = 22.0
+    tick(100) -- 1.6 s at shallow angle
+    world.speed = 0.0
+    world.slip_deg = 0.0
+    tick(50) -- 0.8 s straight: over the 0.6 s grace -> banks
+    local gain_shallow = storage["driftify_club_v1"].points - p0
+    check(gain_shallow > 0, "shallow 22 deg slide banks after short straight grace: +" .. tostring(gain_shallow))
+    p0 = storage["driftify_club_v1"].points
+    world.speed = 5.0
+    world.slip_deg = 55.0
+    tick(100) -- same 1.6 s at deep angle
+    world.speed = 0.0
+    world.slip_deg = 0.0
+    tick(50)
+    local gain_deep = storage["driftify_club_v1"].points - p0
+    check(gain_deep > gain_shallow * 1.3, "deep 55 deg angle pays much more than 22 deg: deep=" .. tostring(gain_deep) .. " shallow=" .. tostring(gain_shallow))
+    check(storage["driftify_club_v1"].points > p0, "deep angle slide banked")
+end
+test_angle_15b()
 
 -- 16. Sticky toggle: OFF restores stock on exit, ON keeps upgrades on the car
 make_car("vehF", "0xFR36", "FFF666")
@@ -1188,10 +1214,10 @@ world.slip_deg = 150.0 -- deep donut/spin angle: above the old 140 cap, below th
 tick(150)              -- 2.4 s -> ~4.8 m slid
 check(storage["driftify_club_v1"].points == club_pts_before, "slow deep-angle donut does not bank mid-slide")
 check(club:get("club_combo").text ~= "0 pts", "slow 150 deg donut keeps building the combo: " .. tostring(club:get("club_combo").text))
-check(UI.__panel.visible == true and tostring(UI.__panel.lines[1]):find("m slid") ~= nil, "donut HUD shows slid distance: " .. tostring(UI.__panel.lines[1]))
--- a short straight moment inside the circle (slip < 12 for 0.5 s) does not reset it either
+check(UI.__panel.visible == true and tostring(UI.__panel.lines[2]):find("m slid") ~= nil, "donut HUD shows slid distance: " .. tostring(UI.__panel.lines[2]))
+-- a short straight moment inside the circle (slip < 20 for 0.48 s) does not reset it either
 world.slip_deg = 0.0
-tick(30) -- 0.48 s < 1.6 s bank hold
+tick(30) -- 0.48 s < 0.6 s bank hold
 check(storage["driftify_club_v1"].points == club_pts_before, "short straight correction keeps the combo alive")
 check(club:get("club_combo").text ~= "0 pts", "combo persists through the brief correction")
 world.slip_deg = 150.0
