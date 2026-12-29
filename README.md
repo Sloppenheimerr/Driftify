@@ -1,4 +1,4 @@
-# Driftify — Per-Car Tiered Drift & Handling Upgrades for GTA VI 0.0.1 (VISE)
+# Driftify v0.0.1 — Per-Car Tiered Drift & Handling Upgrades for GTA VI 1.0.2.1 (VISE)
 
 Driftify adds a native-looking upgrade menu to GTA VI single-player (offline) via
 VISE. Every upgrade is bought in 3 paid tiers and is stored **for the specific
@@ -9,6 +9,7 @@ car). Upgrades are sticky: the tuned car keeps its upgrades after you get out
 (per-vehicle handling copy in the included core), and re-applies them when you
 get back in after a save reload.
 
+Version: **0.0.1**
 Tested target: **Grand Theft Auto VI 1.0.2.1**, **Vodka Continued** + **VISE 1.2.0** (Windows x64).
 Offline / single-player use only.
 
@@ -51,7 +52,6 @@ closes. This covers the in-vehicle actions ui_kit's own block list misses
 - Engine upgrade applies to every vehicle.
 - Top Speed upgrade is not working.
 - Modshop shows "Out of Stock" and the wrong price (can still be bought and will charge the menu price).
-
 
 ## What is in the menu
 
@@ -370,83 +370,4 @@ game has to be restarted once after installing or changing the manifest.
   restarting the game after changing scripts if you see crashes.
 - Scripts hot-reload from `scripts\`; `enable_luau_watch = true` is required in
   `vise.ini` (the included `vise.ini` already sets it).
-- Uninstall: delete `scripts\driftify.luau` (and `scripts\.data\driftify*.json`),
-  then restore `vise_core.dll` and any other files you want from the backup
-  folder.
-
----
-
-## Folder contents
-
-```
-Driftify-Mod\
-├─ README.md                  this file
-├─ Install-Driftify.bat       double-click installer
-├─ Install-Driftify.ps1       PowerShell installer (backs up replaced files)
-├─ LICENSE-VISE-GPLv3.txt     VISE license (GPLv3)
-└─ files\                      mirror of %LOCALAPPDATA%\vodka-continued
-   ├─ xinput1_4.dll           VISE proxy loader
-   ├─ ViceHook.dll / .ini     ViceHook runtime
-   ├─ vise_core.dll           VISE 1.2.0 core (absolute power, real brake/steer handling block, per-vehicle clone, raw probes)
-   ├─ vise.ini / vise-bundle.json
-   ├─ profiles\               game 1.0.2.1 profile + native table
-   ├─ mods\modshop\           driftify.modshop.json (in-game mod shop page)
-   ├─ plugins\                bundled VISE plugins (Luau host, menu, input, ...)
-   └─ scripts\
-      ├─ driftify.luau        the mod
-      └─ lib\ui_kit*.luau     VISE UI kit (GTA-style pages) + atlas
-```
-
----
-
-## Credits and license
-
-- **VISE** (core, plugins, UI kit) is by its respective authors and is licensed
-  under **GNU GPL v3** — see `LICENSE-VISE-GPLv3.txt`. Files are included
-  unmodified except `vise_core.dll`, which is the v1.2.0 build with the changes
-  described above.
-- **Driftify** (`scripts/driftify.luau`, installer and docs) is the mod layer
-  built on top of VISE.
-
----
-
-## Troubleshooting
-
-- **F5 does nothing / no overlay:** check `vise.log` in
-  `%LOCALAPPDATA%\vodka-continued` for `[driftify]` or `ui_kit:` error lines.
-  In-game the Status row on the Drift and Handling tabs shows the last result
-  (shortened to fit the game's 360 script-sprite frame budget; the full text is
-  in `vise.log`).
-- **UI elements missing / `script sprites 360/400` warnings:** the game allows
-  360 script sprites per frame and `ui_kit` draws one sprite per letter. The
-  menu is trimmed to stay under that budget (worst tab ~333/360); if you add
-  rows, keep each tab to ~6 short rows and short descriptions, or move rows
-  into a submenu.
-- **"Upgrade warning" popup after buying:** the status/log line lists the
-  fields that did not read back. `fCheatPowerIncrease` mismatching usually means
-  the old `vise_core.dll` is still loaded — close the game and reinstall with
-  `Install-Driftify.bat`.
-- **Not enough cash:** the wallet is checked before charging. Use Prices →
-  "Set all prices to $0" (one press) for a free sandbox.
-- **Menu opens but Driftify is missing:** the script requires
-  `scripts\lib\ui_kit*.luau` and `ui_kit_atlas.png`; copy them too.
-- **Debug offset scan / brake-block probe shows nothing:** you are using a stock
-  VISE core; use the `vise_core.dll` from this package, and make sure the car
-  is occupied (`_GET_VEHICLE_BRAKE_RAW_F32` needs a live vehicle).
-- **Driftify rows in the mod shop are blank:** look for the last
-  `[driftify] Loaded ... shop_labels ok=.. fail=..` and `MODSHOP status=...`
-  lines in `vise.log`. `fail=0` with 15 installed parts means the labels were
-  registered; if they are blank in-game, send those lines. After changing
-  `mods\modshop\driftify.modshop.json` the game must be restarted.
-- **All cars of the same model had upgrades (old bug):** old saves stored tiers
-  under the model hash (`driftify_tiers_v1`); Driftify now ignores that key and
-  uses each car's shop items + plate keyed tiers (`driftify_car_tiers_v2`).
-  Uninstall any leftover Driftify shop items from one car with
-  "Reset car to stock" (F5 → Drift or Handling → Options, press twice).
-- **Crash right after opening the menu or getting in a car:** first check
-  `vise.log` in `%LOCALAPPDATA%\vodka-continued` for the last `[driftify]` line
-  (it logs `APPLY ... ok=N/M` only when values were written). Turn off
-  **Auto-apply on entry** in F5 → Drift or Handling → Options (saved as `driftify_cfg_v2`) to
-  test whether the crash still happens with the script loaded but not applying
-  on entry; the crash records are in
-  `%LOCALAPPDATA%\vodka-continued\data\7952987A\crashes.log`.
+- Uninstall: delete `scripts\driftify.
