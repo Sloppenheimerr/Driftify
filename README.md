@@ -1,5 +1,7 @@
 # Driftify v0.0.1 — Per-Car Tiered Drift & Handling Upgrades for GTA VI 1.0.2.1 (VISE)
 
+Discord: PimpinOverSimpin
+
 Driftify adds a native-looking upgrade menu to GTA VI single-player (offline) via
 VISE. Every upgrade is bought in 3 paid tiers and is stored **for the specific
 car**: an upgrade applies only to the vehicle you are in. Shop upgrades live in
