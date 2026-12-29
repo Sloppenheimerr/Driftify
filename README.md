@@ -1,5 +1,5 @@
 # Driftify — source
-
+ACCIDENTLY UPLOADED BAD FILE DOWNLOAD FROM GTA6MODS.
 Discord: PimpinOverSimpin
 
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
