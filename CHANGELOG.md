@@ -5,6 +5,30 @@ Official mod version: **0.0.1**. Newest entries are on top.
 
 ---
 
+## 2026-12-29 — Drivetrain becomes an unlockable FWD / AWD / RWD switch ($5,000)
+
+### Changed
+- **Drivetrain (Torque Split) tier upgrade replaced** by a **Drivetrain** submenu
+  on the Drift tab with a one-time **Unlock Drivetrain Swap** purchase (default
+  **$5,000**, editable on the Prices tab as "Drivetrain Swap") and, once
+  unlocked, a **Drivetrain Layout** row that cycles the current car through
+  **RWD -> AWD -> FWD** (absolute front share `fDriveBiasFront` 0.00 / 0.50 /
+  1.00 written to the car's brake/steer drive-bias pair).
+- **Per-car layout:** saved in `driftify_car_tiers_v2.drive_layouts[carKey]`;
+  swapped cars keep their own layout and resetting a car to stock clears only
+  that car's layout (the unlock stays). The unlock flag is global in
+  `driftify_cfg_v2.drivetrain_unlocked`.
+- **Live readout:** the submenu layout row badge shows the current layout
+  (RWD / AWD / FWD); Stats > Drive bias shows 0.000 / 0.500 / 1.000; the
+  speedometer layout line updates on the next refresh; apply log shows
+  `bias=0.50` etc.
+- Mod shop manifest trimmed to 6 upgrades / 18 parts (label count 57 -> 49);
+  old saved `drivetrain` tier values are dropped on load. Offline tests updated
+  (including unlock price/refusal checks and the full three-way cycle on a
+  stock-RWD car): `run_test` and `run_migrate` pass (`RESULT failures=0`).
+
+---
+
 ## 2026-12-29 — Drivetrain fixed: real torque-split presets, works on RWD cars, live readout
 
 ### Changed

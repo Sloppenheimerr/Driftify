@@ -28,7 +28,7 @@ script's synchronous `driftify:rpc` host events.
 | `tests\make_migrate.js` | Derives `run_migrate.luau` (saved-data migration test) from `run_test.luau` |
 | `tests\build_test.js` | Inlines the mock `ui_kit.luau` + `driftify.luau` into the harness |
 | `tests\ui_kit.luau` | Minimal mock of the real `scripts\lib\ui_kit` for the tests |
-| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (21 parts) byte-for-byte |
+| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (18 parts) byte-for-byte |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
 | `dist\driftify-core.asi` | Prebuilt plugin |
 | `dist\Driftify-Mod.zip` | Snapshot of the share package (`Driftify-Mod\`) at the time this source folder was built |
@@ -172,14 +172,16 @@ and `-SdkInclude <vise.h folder>` if auto-detection does not find your toolchain
   and a 0.05 s watcher keeps the product invariant. Verified live on the FR36:
   Top Speed Tier 3 → max-speed factor 1.25, final drive 4.921 → 3.937,
   estimated max speed 81.02 → 92.34.
-- **Drivetrain (more RWD) not visibly changing the car - fixed in this
-  snapshot.** Root cause: the FR36 stock front bias is already 0.0/1.0 (pure
-  RWD), so scaling the stock value to 65/30/0% always produced 0.0. Drivetrain
-  is now **Drivetrain (Torque Split)** with absolute presets **T1 0.30
-  (30/70 AWD), T2 0.15 (15/85 AWD), T3 0.00 (pure RWD)** written to the real
-  brake/steer pair; it changes any layout, including stock RWD. The Drift row
-  shows the live split, Stats shows Drive bias and the speedometer shows the
-  RWD/AWD layout. Tests cover a stock-RWD car through all three tiers.
+- **Drivetrain now switches FWD / AWD / RWD - fixed in this snapshot.** Root
+  cause of the old no-op: the FR36 stock front bias is already 0.0/1.0 (pure
+  RWD), so scaling it toward RWD never changed anything. Drivetrain is now a
+  Drift tab submenu: one-time `$5,000` unlock, then a per-car Layout row cycling
+  **RWD -> AWD -> FWD** with absolute `fDriveBiasFront` 0.00 / 0.50 / 1.00
+  written to the real brake/steer pair. Per-car values are saved in
+  `driftify_car_tiers_v2.drive_layouts`; the unlock lives in `driftify_cfg_v2`.
+  The row badge, Stats > Drive bias and the speedometer layout line all update.
+  Tests cover the unlock, locked/insufficient-cash refusals and the full cycle
+  on a stock-RWD car.
 - **Mod shop rows can show "Out of Stock" / a stale price — open, workaround:**
   select the item and press BUY / Enter / pad A; Driftify's script intercepts
   the purchase, charges the Driftify wallet at the F5 price and applies the

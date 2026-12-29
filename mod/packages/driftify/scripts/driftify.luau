@@ -146,10 +146,9 @@ local STATS_FIELDS: { { string } } = {
 --                             Traction multiplies friction + all six caps by
 --                             1.40 / 1.5625 / 1.75; Low-Speed Traction scales
 --                             low_speed_traction by 0.50 / 0.20 / 0.00.
---   drive_bias                fDriveBiasFront 0..1 (front axle share):
---                             Drivetrain sets fixed presets 0.30 / 0.15 / 0.0
---                             (rear-biased AWD down to pure RWD) on any car,
---                             so a stock RWD car (0.0) still changes at T1/T2
+--   drive_bias                fDriveBiasFront 0..1 (front axle share): the
+--                             Drivetrain submenu (one-time unlock, then per
+--                             car) sets RWD 0.0 / AWD 0.5 / FWD 1.0
 --   final_drive               fFinalDriveRatio (gearbox transmission +0x78):
 --                             scaled up = more wheel torque / faster take-off
 --                             (Take-Off Acceleration upgrade)
@@ -185,19 +184,6 @@ local UPGRADES: { Upgrade } = {
               desc = "Assistances (work in progress): Drift Setup + throttle control, counter-steer, drift gear hold." },
             { drift_item = true, drift_assist = 2, power_mult = 1.2,
               desc = "Throttle Power (work in progress): Assistances + 1.2x engine power." },
-        },
-    },
-    {
-        id = "drivetrain",
-        label = "Drivetrain (Torque Split)",
-        short = "Drivetrain",
-        tab = "drift",
-        base = 2000,
-        desc = "Torque split: 30/70 AWD, 15/85 AWD, RWD.",
-        stages = {
-            { drive_bias = 0.30, desc = "Sport AWD: 30% front / 70% rear torque split." },
-            { drive_bias = 0.15, desc = "Rear-biased AWD: 15% front / 85% rear torque split." },
-            { drive_bias = 0.0, desc = "Pure RWD: 0% front / 100% rear torque split." },
         },
     },
     -- Handling tab ------------------------------------------------------------
@@ -280,6 +266,10 @@ end
 -- Prices like the upgrades; default $20,000).
 PRICE_DEFAULTS.front_grip = 20000
 table.insert(PRICE_ENTRIES, { id = "front_grip", label = "Front Grip", list_name = "drift" })
+-- One-time unlock price for the Drivetrain submenu (FWD / AWD / RWD switch;
+-- editable in Prices like the upgrades; default $5,000).
+PRICE_DEFAULTS.drivetrain_swap = 5000
+table.insert(PRICE_ENTRIES, { id = "drivetrain_swap", label = "Drivetrain Swap", list_name = "drift" })
 
 -- ---------------------------------------------------------------------------
 -- State
@@ -291,9 +281,13 @@ local CFG = {
     auto_apply = true,
     sticky = true,
     front_grip_unlocked = false,
+    drivetrain_unlocked = false,
     -- Drift Settings > Front Grip values, one per specific car (same key as
     -- TIERS: model + plate). A car never inherits another car's value.
     front_grips = {} :: { [string]: number },
+    -- Per-car Drivetrain layout override (front share 0.0 RWD / 0.5 AWD /
+    -- 1.0 FWD), same key as TIERS. Absent = car's stock layout.
+    drive_layouts = {} :: { [string]: number },
     -- Per-car transmission mode: 0 = Stock Auto, 1 = Driftify Auto, 2 = Manual.
     -- Absent key = default (Auto when the car has a Take-Off/final_drive tier, else Stock).
     drive_modes = {} :: { [string]: number },
@@ -980,6 +974,7 @@ local function save_cfg()
     pcall(vise.storage.set, CFG_KEY, {
         auto_apply = CFG.auto_apply, sticky = CFG.sticky,
         front_grip_unlocked = CFG.front_grip_unlocked,
+        drivetrain_unlocked = CFG.drivetrain_unlocked,
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad, scans = CFG.scans,
         speed_unit = CFG.speed_unit, speedo = CFG.speedo,
         drive_enabled = CFG.drive_enabled,
@@ -1018,6 +1013,9 @@ local function load_cfg()
     end
     if type(t.front_grip_unlocked) == "boolean" then
         CFG.front_grip_unlocked = t.front_grip_unlocked
+    end
+    if type(t.drivetrain_unlocked) == "boolean" then
+        CFG.drivetrain_unlocked = t.drivetrain_unlocked
     end
     if type(t.menu_key) == "string" then
         for _, k in ipairs(CFG.menu_keys) do
@@ -1223,6 +1221,7 @@ end
 
 local function save_tiers()
     pcall(vise.storage.set, TIERS_KEY, { cars = TIERS, front_grips = CFG.front_grips,
+        drive_layouts = CFG.drive_layouts,
         drive_modes = CFG.drive_modes, drive_up_rpms = CFG.drive_up_rpms, drive_down_rpms = CFG.drive_down_rpms })
 end
 
@@ -1268,6 +1267,14 @@ local function load_tiers()
                 if val > GRIP_SETS.front_min + 1e-6 then
                     CFG.front_grips[car_key] = val
                 end
+            end
+        end
+    end
+    -- Per-car Drivetrain layout overrides (front share 0.0 RWD / 0.5 AWD / 1.0 FWD).
+    if type(t.drive_layouts) == "table" then
+        for car_key, dv in pairs(t.drive_layouts :: any) do
+            if type(car_key) == "string" and type(dv) == "number" and dv == dv then
+                CFG.drive_layouts[car_key] = math.clamp(dv, 0.0, 1.0)
             end
         end
     end
@@ -1473,11 +1480,21 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         end
     end
 
-    -- Drivetrain sets an absolute drive-bias preset (overrides stock; works
-    -- even on cars that are already RWD). High-Speed Traction multiplies the
-    -- per-axle tyre friction multipliers and all six grip caps by grip_mult
-    -- (real overall grip); Low-Speed Traction scales fLowSpeedTractionLossMult
-    -- toward 0.
+    -- Drivetrain submenu layout (once unlocked): per-car absolute front share
+    -- (RWD 0.0 / AWD 0.5 / FWD 1.0). Ignored on a stock reset (no_options).
+    -- High-Speed Traction multiplies the per-axle tyre friction multipliers and
+    -- all six grip caps by grip_mult (real overall grip); Low-Speed Traction
+    -- scales fLowSpeedTractionLossMult toward 0.
+    local drive_bias = s_bias * p.bias_mult
+    if not no_options and CFG.drivetrain_unlocked and car_key ~= nil then
+        local dl = CFG.drive_layouts[car_key]
+        if type(dl) == "number" and dl == dl then
+            drive_bias = dl
+        end
+    end
+    if type(p.drive_bias) == "number" then
+        drive_bias = p.drive_bias
+    end
     return {
         drift_item = p.drift_item == true,
         reduce_grip = p.reduce_grip == true,
@@ -1490,7 +1507,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         -- car's captured stock value down toward 0; it never raises it.
         low_speed_traction = math.clamp(s_traction * p.traction_loss_mult, 0.0, 100.0),
         traction_bias = math.clamp(traction_bias, 0.0, 1.0),
-        drive_bias = math.clamp(if type(p.drive_bias) == "number" then p.drive_bias else s_bias * p.bias_mult, 0.0, 1.0),
+        drive_bias = math.clamp(drive_bias, 0.0, 1.0),
         -- fFinalDriveRatio: shorter final drive (higher number) = more wheel
         -- torque and faster take-off.
         final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
@@ -1919,6 +1936,7 @@ local DRIVE: { [string]: any } = {
     -- same vehicle instance is entered again).
     applied_vk = {} :: { [string]: string },
     applied_front = {} :: { [string]: number },
+    applied_layout = {} :: { [string]: number },
     -- Kerosene (ViceHook plugin) Drivetrain & Sound detection. The core plugin
     -- reads plugins\Kerosene\drivetrain.ini (enabled=0|1); when Kerosene's
     -- custom drivetrain is ON, Driftify hands the gearbox over (auto-pause).
@@ -2812,6 +2830,7 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
     if #mism == 0 then
         DRIVE.applied_vk[mkey] = vkey
         DRIVE.applied_front[mkey] = CFG.front_grips[mkey]
+        DRIVE.applied_layout[mkey] = CFG.drive_layouts[mkey]
     end
     FD.mult[vkey] = fd_mult
     -- FD.target is the desired physical final drive (base product). The tick
@@ -3067,24 +3086,7 @@ local function sync_ui_from_tiers()
         if r ~= nil then
             r.label = u.short
             r.badge = if lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1))
-            if u.id == "drivetrain" then
-                local b: number? = nil
-                if lvl > 0 and u.stages[lvl] ~= nil then
-                    b = (u.stages[lvl] :: any).drive_bias
-                elseif mh ~= nil then
-                    local okp, prof = pcall(profile_from_tiers, CFG.cur_mkey, mh, tiers)
-                    if okp and type(prof) == "table" then
-                        b = prof.drive_bias
-                    end
-                end
-                if type(b) == "number" then
-                    r.desc = string.format("%s Now %s %.0f/%.0f.", u.desc, DRIVE.layout_of(b), b * 100.0, (1.0 - b) * 100.0)
-                else
-                    r.desc = u.desc
-                end
-            else
-                r.desc = u.desc
-            end
+            r.desc = u.desc
         end
     end
     if CFG.traction_menu ~= nil then
@@ -3175,6 +3177,50 @@ CFG.sync_front_grip_ui = function()
     end
 end
 
+-- Drivetrain swap: saved per-car layout override (nil = car's stock layout).
+-- The cycle order is RWD -> AWD -> FWD (front share 0.0 / 0.5 / 1.0).
+CFG.layout_bias_of = function(car_key: string?): number
+    if car_key ~= nil then
+        local v = CFG.drive_layouts[car_key]
+        if type(v) == "number" and v == v then
+            return math.clamp(v, 0.0, 1.0)
+        end
+    end
+    return stock_num(if car_key ~= nil then STOCK[car_key] else nil, "fDriveBiasFront", 0.5)
+end
+
+-- Mirror the Drivetrain unlock / layout row state onto the live submenu:
+-- hidden flags, unlock price badge and the current car's layout badge.
+CFG.sync_drivetrain_ui = function()
+    local dc = base_cost_of("drivetrain_swap")
+    local badge = if dc > 0 then money(dc) else "Free"
+    local dm = CFG.drivetrain_menu
+    if dm == nil then
+        return
+    end
+    local ur = dm:get("drivetrain_unlock")
+    local lr = dm:get("drivetrain_layout")
+    if ur ~= nil then
+        ur.hidden = CFG.drivetrain_unlocked
+        ur.badge = badge
+    end
+    if lr ~= nil then
+        lr.hidden = not CFG.drivetrain_unlocked
+        local veh = get_current_vehicle()
+        local cur_key: string? = nil
+        if veh ~= nil then
+            local vmh = get_model_hex(veh)
+            if vmh ~= nil then
+                cur_key = menu_key(veh, vmh)
+            end
+        end
+        if cur_key == nil then
+            cur_key = CFG.cur_mkey
+        end
+        lr.badge = DRIVE.layout_of(CFG.layout_bias_of(cur_key))
+    end
+end
+
 local function refresh_price_ui()
     push_prices_to_shop()
     for _, entry in ipairs(PRICE_ENTRIES) do
@@ -3196,6 +3242,7 @@ local function refresh_price_ui()
     end
     sync_ui_from_tiers()
     CFG.sync_front_grip_ui()
+    CFG.sync_drivetrain_ui()
 end
 
 -- ---------------------------------------------------------------------------
@@ -3289,6 +3336,7 @@ local function reset_car_tiers()
     end
     TIERS[mkey] = nil
     CFG.front_grips[mkey] = nil
+    CFG.drive_layouts[mkey] = nil
     CFG.drive_modes[mkey] = nil
     save_tiers()
     local ok_rm = pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, DRIFT_ITEM)
@@ -3313,6 +3361,7 @@ local function reset_car_tiers()
     APPLIED_TIERS[mkey] = nil
     DRIVE.applied_vk[mkey] = nil
     DRIVE.applied_front[mkey] = nil
+    DRIVE.applied_layout[mkey] = nil
     DRIFT_ADDED[mkey] = nil
     FD.mult[vkey] = nil
     FD.target[vkey] = nil
@@ -3327,6 +3376,7 @@ local function reset_car_tiers()
     DRIVE.attach(veh, vkey, mkey)
     sync_ui_from_tiers()
     CFG.sync_front_grip_ui()
+    CFG.sync_drivetrain_ui()
     CFG.sync_trans_ui()
     refresh_stats(veh)
     vise.log(string.format("[driftify] RESET remove drift item ok=%s", tostring(ok_rm)))
@@ -3593,6 +3643,106 @@ local function make_drift_rows(): { any }
     for _, r in ipairs(make_tier_rows("drift")) do
         table.insert(rows, r)
     end
+    -- Drivetrain swap: one-time unlock (default $5,000, editable in Prices),
+    -- then a per-car layout row cycling RWD -> AWD -> FWD through the real
+    -- front/rear drive bias (0.0 / 0.5 / 1.0).
+    local dt_unlock_row: any
+    local dt_layout_row: any
+    local function dt_unlock_buy()
+        if CFG.drivetrain_unlocked then
+            return
+        end
+        local cost = base_cost_of("drivetrain_swap")
+        if not vise.native.available() then
+            set_status("Not charged (no cash native)")
+            popup("Not charged", "Drivetrain: cash native unavailable")
+            return
+        end
+        local before = wallet_balance()
+        if cost > 0 then
+            if before >= 0 and before < cost then
+                set_status(string.format("Not enough cash: Drivetrain costs %s", money(cost)))
+                popup("Not enough cash", string.format("Drivetrain costs %s (wallet %s)", money(cost), money(before)))
+                vise.log(string.format("[driftify] DRIVETRAIN UNLOCK denied price=%d wallet=%d", cost, before))
+                return
+            end
+            local ok, v = pcall(vise.native.call, "VISE::_ADD_CASH", "u32,i64->i64", WALLET, -cost)
+            if not ok or type(v) ~= "number" or v < 0 or (before >= 0 and v > before - cost) then
+                set_status("Charge failed (cash error)")
+                popup("Charge failed", "Drivetrain unlock: cash native error")
+                return
+            end
+            vise.log(string.format("[driftify] DRIVETRAIN UNLOCK price=%d wallet=%d -> %d", cost, before, v))
+        end
+        CFG.drivetrain_unlocked = true
+        save_cfg()
+        dt_unlock_row.hidden = true
+        dt_layout_row.hidden = false
+        CFG.sync_drivetrain_ui()
+        if CFG.drivetrain_menu ~= nil and CFG.drivetrain_menu.select ~= nil then
+            CFG.drivetrain_menu:select("drivetrain_layout")
+        end
+        set_status("Drivetrain swap unlocked")
+        popup("Driftify", "Drivetrain swap unlocked. Choose RWD / AWD / FWD per car.")
+    end
+    local function dt_cycle()
+        if not CFG.drivetrain_unlocked then
+            set_status("Drivetrain swap is locked")
+            return
+        end
+        local veh = get_current_vehicle()
+        local mh = if veh ~= nil then get_model_hex(veh) else nil
+        if veh == nil or mh == nil then
+            set_status("Get into a vehicle first")
+            return
+        end
+        local vkey = veh_key(veh)
+        local mkey = menu_key(veh, mh)
+        local cur_name = DRIVE.layout_of(CFG.layout_bias_of(mkey))
+        local next_bias = if cur_name == "RWD" then 0.5 elseif cur_name == "AWD" then 1.0 else 0.0
+        CFG.drive_layouts[mkey] = next_bias
+        save_tiers()
+        CFG.cur_mkey = mkey
+        capture_stock(veh, mh, mkey)
+        if CUR_VKEY ~= vkey or CUR_MH ~= mh then
+            CUR_VKEY = vkey
+            CUR_MH = mh
+            LAST_VEH = veh
+            CUR_TIERS = compute_tiers(veh, mh)
+            current_model_hex = mh
+        end
+        local okn, total, mism = apply_for_current(veh, mh, vkey, "DRIVETRAIN")
+        sync_ui_from_tiers()
+        CFG.sync_drivetrain_ui()
+        refresh_stats(veh)
+        local layout_name = DRIVE.layout_of(next_bias)
+        if #mism == 0 then
+            set_status(string.format("Drivetrain: %s (%d/%d)", layout_name, okn, total))
+        else
+            set_status(string.format("Drivetrain %s: %d failed", layout_name, #mism))
+        end
+    end
+    dt_unlock_row = UI.action("Unlock Drivetrain Swap", dt_unlock_buy, {
+        id = "drivetrain_unlock",
+        badge = (function()
+            local dc = base_cost_of("drivetrain_swap")
+            return if dc > 0 then money(dc) else "Free"
+        end)(),
+        desc = "One-time unlock: switch RWD / AWD / FWD per car.",
+        hidden = CFG.drivetrain_unlocked,
+    })
+    dt_layout_row = UI.action("Drivetrain Layout", dt_cycle, {
+        id = "drivetrain_layout",
+        badge = DRIVE.layout_of(CFG.layout_bias_of(CFG.cur_mkey)),
+        desc = "Per car: press to cycle RWD -> AWD -> FWD.",
+        hidden = not CFG.drivetrain_unlocked,
+    })
+    CFG.ui_dt_unlock = dt_unlock_row
+    CFG.ui_dt_layout = dt_layout_row
+    CFG.drivetrain_menu = UI.menu("Drivetrain", { dt_unlock_row, dt_layout_row })
+    table.insert(rows, UI.submenu("Drivetrain", CFG.drivetrain_menu, {
+        id = "drivetrain_menu", desc = "Switch RWD / AWD / FWD (one-time unlock).",
+    }))
     -- Drift Settings: Front Grip is a one-time unlock (default $20,000, price
     -- editable in Prices) that reveals a 0.50-0.85 fTractionBias slider.
     local unlock_row: any
@@ -3847,7 +3997,7 @@ local function make_price_rows(): { any }
             step = if maxp > 100000 then 2500 else PRICE_EDIT_STEP,
             value = c,
             format = "$%d",
-            desc = if entry.id == "front_grip" then "One-time unlock price." else "T2 x2.5, T3 x5.",
+            desc = if entry.id == "front_grip" or entry.id == "drivetrain_swap" then "One-time unlock price." else "T2 x2.5, T3 x5.",
             on_select = function()
                 UI.keyboard({
                     title = entry.label .. " price",
@@ -4116,6 +4266,7 @@ vise.on_tick(function(dt: number)
                 local eff, shop_any, menu_any = compute_tiers(veh, mh)
                 CUR_TIERS = eff
                 local fg_val = if CFG.front_grip_unlocked then front_grip_of(mkey) else GRIP_SETS.front_min
+                local dl_val = if CFG.drivetrain_unlocked then CFG.drive_layouts[mkey] else nil
                 apply_t0 = CFG.now_ms()
                 local cached_apply = false
                 local expected: any = nil
@@ -4125,7 +4276,8 @@ vise.on_tick(function(dt: number)
                 if DRIVE.applied_vk[mkey] == vk and APPLIED_TIERS[mkey] ~= nil
                     and same_tiers(APPLIED_TIERS[mkey], eff)
                     and DRIVE.applied_front[mkey] == CFG.front_grips[mkey]
-                    and (has_tiers(eff) or fg_val > GRIP_SETS.front_min + 1e-6) then
+                    and DRIVE.applied_layout[mkey] == CFG.drive_layouts[mkey]
+                    and (has_tiers(eff) or fg_val > GRIP_SETS.front_min + 1e-6 or dl_val ~= nil) then
                     expected = profile_from_tiers(mkey, mh, eff)
                     local live_power = get_handling(veh, "fCheatPowerIncrease")
                     if live_power ~= nil and close_enough(live_power, expected.power) then
@@ -4153,17 +4305,20 @@ vise.on_tick(function(dt: number)
                     else
                         set_status(string.format("%s %d/%d, %d failed", vehicle_display_name(mh), okn, total, #mism))
                     end
-                elseif fg_val > GRIP_SETS.front_min + 1e-6 then
+                elseif fg_val > GRIP_SETS.front_min + 1e-6 or dl_val ~= nil then
                     -- No auto-applied tiers, but this specific car has its own
-                    -- Front Grip value: apply only that (tiers stay untouched).
-                    local okn, total, mism = apply_for_current(veh, mh, vk, "FRONT_GRIP", {})
+                    -- Front Grip value / Drivetrain layout: apply only those
+                    -- (tiers stay untouched).
+                    local okn, total, mism = apply_for_current(veh, mh, vk, "DRIFT_OPTIONS", {})
                     if #mism == 0 then
-                        set_status(string.format("%s Front Grip %.2f", vehicle_display_name(mh), fg_val))
+                        local what = if dl_val ~= nil then ("Drivetrain " .. tostring(DRIVE.layout))
+                            else string.format("Front Grip %.2f", fg_val)
+                        set_status(string.format("%s %s", vehicle_display_name(mh), what))
                     else
-                        set_status(string.format("%s Front Grip: %d failed", vehicle_display_name(mh), #mism))
+                        set_status(string.format("%s options: %d failed", vehicle_display_name(mh), #mism))
                     end
                 else
-                    set_status(string.format("%s %d/21 tiers", vehicle_display_name(mh), total_tiers(eff)))
+                    set_status(string.format("%s %d/%d tiers", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER))
                 end
             end
             local attach_t0 = CFG.now_ms()
@@ -4189,6 +4344,7 @@ vise.on_tick(function(dt: number)
             if is_open then
                 sync_ui_from_tiers()
                 CFG.sync_front_grip_ui()
+                CFG.sync_drivetrain_ui()
                 CFG.sync_trans_ui()
                 if mh ~= nil then
                     refresh_stats(veh)
@@ -4484,6 +4640,7 @@ vise.on_tick(function(dt: number)
         if is_open then
             sync_ui_from_tiers()
             CFG.sync_front_grip_ui()
+            CFG.sync_drivetrain_ui()
             CFG.sync_trans_ui()
         end
     end

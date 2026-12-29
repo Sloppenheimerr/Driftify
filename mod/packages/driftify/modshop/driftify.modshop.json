@@ -136,48 +136,6 @@
       "offer_anchor": "bull_list"
     },
     {
-      "id": "driftify_drivetrain",
-      "grade": "t1",
-      "list": 2532306270,
-      "slot": 380447178,
-      "category": 2852090224,
-      "fits": 190147937,
-      "part": 2496015356,
-      "label": "Drivetrain (Torque Split) I",
-      "name": 3710554835,
-      "about": 2151785962,
-      "price": 2000,
-      "offer_anchor": "bull_list"
-    },
-    {
-      "id": "driftify_drivetrain",
-      "grade": "t2",
-      "list": 2532306270,
-      "slot": 380447178,
-      "category": 2852090224,
-      "fits": 190147937,
-      "part": 2894781317,
-      "label": "Drivetrain (Torque Split) II",
-      "name": 2998504168,
-      "about": 1951973633,
-      "price": 5000,
-      "offer_anchor": "bull_list"
-    },
-    {
-      "id": "driftify_drivetrain",
-      "grade": "t3",
-      "list": 2532306270,
-      "slot": 380447178,
-      "category": 2852090224,
-      "fits": 190147937,
-      "part": 3192684296,
-      "label": "Drivetrain (Torque Split) III",
-      "name": 234104217,
-      "about": 3590734306,
-      "price": 10000,
-      "offer_anchor": "bull_list"
-    },
-    {
       "id": "driftify_engine_power",
       "grade": "t1",
       "list": 573695263,

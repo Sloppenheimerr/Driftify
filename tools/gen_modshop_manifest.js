@@ -33,8 +33,6 @@ const UPGRADES = [
     desc: 'Launch grip: low-speed wheelspin x0.50 / 0.20 / 0.00 (fLowSpeedTractionLossMult).' },
   { id: 'high_traction', label: 'High-Speed Traction', base: 1500,
     desc: 'High-speed grip: tyre friction and grip caps x1.40 / 1.56 / 1.75.' },
-  { id: 'drivetrain',   label: 'Drivetrain (Torque Split)', base: 2000,
-    desc: 'Front/rear torque split presets: 30/70 AWD, 15/85 AWD, pure RWD (fDriveBiasFront).' },
   { id: 'engine_power', label: 'Engine Power',          base: 2000,
     desc: 'Engine power multiplier 1.4x / 1.9x / 2.5x (fCheatPowerIncrease, absolute).' },
   { id: 'final_drive',  label: 'Take-Off Acceleration', base: 2000,
