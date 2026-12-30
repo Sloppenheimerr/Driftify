@@ -71,6 +71,13 @@ folder.
   grip). **T3** keeps reduce-grip and adds the 1.2x engine power tune. Drift
   Kit no longer takes over inputs or changes the default transmission mode;
   Stock Auto stays the default for cars with no saved mode.
+- Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /
+  Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads.
+  **Reverse Only** is a one-time purchasable unlock (default $5,000, editable
+  on the Prices tab) that reveals an ON/OFF toggle; ON forces reverse gear
+  whenever the brake/reverse input is held, even while rolling forward, in all
+  transmission modes (including Stock Auto). OFF keeps the stock brake/reverse
+  behavior.
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.

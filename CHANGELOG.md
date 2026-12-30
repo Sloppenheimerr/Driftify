@@ -12,6 +12,22 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-30 — Reverse Only: purchasable Transmission toggle
+
+### Added
+- **Reverse Only** one-time unlock + ON/OFF toggle in Handling > Transmission
+  (default price $5,000, editable on the Prices tab as "Reverse Only").
+  Buying the unlock turns it ON. While ON, holding the brake/reverse input
+  forces reverse gear (`_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR(veh, 0, 0)`), so
+  the button only reverses instead of braking while the car is rolling
+  forward; releasing it restores the normal gear range. Works in Stock Auto,
+  Driftify Auto and Manual whenever the custom drivetrain is enabled and not
+  paused by Kerosene. OFF restores the stock brake/reverse behavior.
+  Unlock + toggle state are saved in `driftify_cfg_v2`
+  (`reverse_only_unlocked`, `reverse_only`).
+
+---
+
 ## 2026-12-30 — Rolling GitHub unstable build + LB/RB menu tabs no longer fire
 
 ### Fixed

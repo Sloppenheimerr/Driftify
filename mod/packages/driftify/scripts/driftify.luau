@@ -1321,6 +1321,10 @@ table.insert(PRICE_ENTRIES, { id = "front_grip", label = "Front Grip", list_name
 -- editable in Prices like the upgrades; default $5,000).
 PRICE_DEFAULTS.drivetrain_swap = 5000
 table.insert(PRICE_ENTRIES, { id = "drivetrain_swap", label = "Drivetrain Swap", list_name = "drift" })
+-- One-time unlock price for the Transmission > Reverse Only toggle (editable
+-- in Prices like the upgrades; default $5,000).
+PRICE_DEFAULTS.reverse_only = 5000
+table.insert(PRICE_ENTRIES, { id = "reverse_only", label = "Reverse Only", list_name = "drift" })
 
 -- ---------------------------------------------------------------------------
 -- State
@@ -1333,6 +1337,8 @@ local CFG = {
     sticky = true,
     front_grip_unlocked = false,
     drivetrain_unlocked = false,
+    reverse_only_unlocked = false,
+    reverse_only = false, -- Transmission toggle: ON = reverse input only reverses
     -- Drift Settings > Front Grip values, one per specific car (same key as
     -- TIERS: model + plate). A car never inherits another car's value.
     front_grips = {} :: { [string]: number },
@@ -1923,6 +1929,8 @@ local function save_cfg()
         auto_apply = CFG.auto_apply, sticky = CFG.sticky,
         front_grip_unlocked = CFG.front_grip_unlocked,
         drivetrain_unlocked = CFG.drivetrain_unlocked,
+        reverse_only_unlocked = CFG.reverse_only_unlocked,
+        reverse_only = CFG.reverse_only,
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad, scans = CFG.scans,
         speed_unit = CFG.speed_unit, speedo = CFG.speedo, drift_meter = CFG.drift_meter,
         drive_enabled = CFG.drive_enabled,
@@ -1963,6 +1971,14 @@ local function load_cfg()
     end
     if type(t.drivetrain_unlocked) == "boolean" then
         CFG.drivetrain_unlocked = t.drivetrain_unlocked
+    end
+    if type(t.reverse_only_unlocked) == "boolean" then
+        CFG.reverse_only_unlocked = t.reverse_only_unlocked
+    end
+    if type(t.reverse_only) == "boolean" then
+        CFG.reverse_only = t.reverse_only
+    elseif CFG.reverse_only_unlocked then
+        CFG.reverse_only = true
     end
     if type(t.menu_key) == "string" then
         for _, k in ipairs(CFG.menu_keys) do
@@ -2990,6 +3006,8 @@ local DRIVE: { [string]: any } = {
     down_rpm = 2600.0,
     limit_rpm = 7600.0,
     reverse_speed = 0.6, -- m/s below which the game may pick reverse / launch
+    -- Brake/reverse control hashes: INPUT_VEH_BRAKE + INPUT_VEH_CAR_BRAKE.
+    rev_hashes = { 0x6E1F639B, 0xD1887B3F },
     -- Rev-limiter plateau detection: highest rpm seen in the current gear and
     -- when it last rose. Lets low-revving cars whose limiter sits below the
     -- configured upshift RPM still upshift instead of bouncing in one gear.
@@ -3032,6 +3050,23 @@ end
 -- Kerosene hand-off. OFF/paused => stock gearbox (controller detached).
 DRIVE.is_enabled = function(): boolean
     return CFG.drive_enabled == true and not DRIVE.kero.active
+end
+
+-- Reverse Only upgrade: purchasable toggle. ON = while the brake/reverse
+-- control is held the gearbox is forced into reverse (gear 0), so the button
+-- only ever reverses instead of braking when rolling forward.
+DRIVE.reverse_only_on = function(): boolean
+    return CFG.reverse_only_unlocked == true and CFG.reverse_only == true
+end
+
+DRIVE.reverse_held = function(): boolean
+    for _, h in ipairs(DRIVE.rev_hashes) do
+        local ok, v = pcall(vise.native.call, "PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, h)
+        if ok and v == true then
+            return true
+        end
+    end
+    return false
 end
 
 -- Called when the enable state changed (Options toggle or Kerosene detected
@@ -3213,7 +3248,10 @@ DRIVE.attach = function(veh: any, vkey: string, mkey: string)
             DRIVE.layout = DRIVE.layout_of(prof.drive_bias)
         end
     end
-    if DRIVE.mode == 0 then
+    -- Stock Auto normally hands the gearbox back untouched; the Reverse Only
+    -- upgrade still needs the gear count/current gear so it can force gear 0
+    -- while the reverse control is held.
+    if DRIVE.mode == 0 and not (DRIVE.is_enabled() and DRIVE.reverse_only_on()) then
         return
     end
     local count = DRIVE.get_count(veh)
@@ -3361,7 +3399,11 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         return
     end
     local mode = DRIVE.mode
-    if mode == 0 or not DRIVE.core_ok then
+    if not DRIVE.core_ok then
+        return
+    end
+    local rev_only = DRIVE.reverse_only_on()
+    if mode == 0 and not rev_only then
         return
     end
     -- Shift decisions do not need 60 Hz: 20 Hz keeps shifts responsive while
@@ -3386,6 +3428,44 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     DRIVE.cache_gear = cur
     DRIVE.cache_speed = speed
     DRIVE.cache_at = clock
+
+    if mode == 0 then
+        -- Stock Auto + Reverse Only: hold gear 0 while the brake/reverse input
+        -- is down, then restore the stock gear range once it is released.
+        if rev_only and DRIVE.reverse_held() then
+            if DRIVE.last_max ~= 0 or DRIVE.last_min ~= 0 or clock >= DRIVE.reassert_at then
+                DRIVE.set_range(veh, 0, 0)
+                DRIVE.last_max = 0
+                DRIVE.last_min = 0
+                DRIVE.reassert_at = clock + 5.0
+            end
+            DRIVE.gear = 0
+            DRIVE.cache_gear = 0
+            DRIVE.last_shift = clock
+        elseif DRIVE.last_max ~= -99 and (DRIVE.last_max ~= count or DRIVE.last_min ~= 0) then
+            DRIVE.set_range(veh, count, 0)
+            DRIVE.last_max = count
+            DRIVE.last_min = 0
+            DRIVE.reassert_at = clock + 0.5
+        end
+        return
+    end
+
+    -- Reverse Only (Driftify Auto / Manual): holding the brake/reverse input
+    -- forces reverse immediately, even while the car is still rolling forward.
+    if rev_only and DRIVE.reverse_held() then
+        if DRIVE.last_max ~= 0 or DRIVE.last_min ~= 0 or clock >= DRIVE.reassert_at then
+            DRIVE.set_range(veh, 0, 0)
+            DRIVE.last_max = 0
+            DRIVE.last_min = 0
+            DRIVE.reassert_at = clock + 5.0
+        end
+        DRIVE.gear = 0
+        DRIVE.cache_gear = 0
+        DRIVE.locked = false
+        DRIVE.last_shift = clock
+        return
+    end
 
     -- Standstill / reverse: leave the stock 0..1 range open so the game can
     -- select reverse or launch in first gear. We take over once moving forward.
@@ -3625,6 +3705,9 @@ CFG.sync_trans_ui = function()
         if dp ~= nil then
             dp.badge = (CFG.shift_pads[CFG.shift_down_pad] or CFG.shift_pads[2]).label
         end
+    end
+    if CFG.sync_reverse_ui ~= nil then
+        CFG.sync_reverse_ui()
     end
 end
 
@@ -4361,6 +4444,27 @@ CFG.sync_drivetrain_ui = function()
     end
 end
 
+-- Mirror the Reverse Only unlock / toggle state onto the live Transmission
+-- rows: hidden flags, unlock price badge and toggle value.
+CFG.sync_reverse_ui = function()
+    local rc = base_cost_of("reverse_only")
+    local badge = if rc > 0 then money(rc) else "Free"
+    local tm = CFG.trans_menu
+    if tm == nil then
+        return
+    end
+    local ur = tm:get("reverse_only_unlock")
+    local tr = tm:get("reverse_only")
+    if ur ~= nil then
+        ur.hidden = CFG.reverse_only_unlocked
+        ur.badge = badge
+    end
+    if tr ~= nil then
+        tr.hidden = not CFG.reverse_only_unlocked
+        tr.value = CFG.reverse_only
+    end
+end
+
 local function refresh_price_ui()
     push_prices_to_shop()
     for _, entry in ipairs(PRICE_ENTRIES) do
@@ -4383,6 +4487,7 @@ local function refresh_price_ui()
     sync_ui_from_tiers()
     CFG.sync_front_grip_ui()
     CFG.sync_drivetrain_ui()
+    CFG.sync_reverse_ui()
 end
 
 -- ---------------------------------------------------------------------------
@@ -4777,9 +4882,89 @@ local function make_trans_menu(): any
         set_status("Shift down pad: " .. (CFG.shift_pads[CFG.shift_down_pad] or CFG.shift_pads[2]).label)
     end, { id = "shift_down_pad", badge = (CFG.shift_pads[CFG.shift_down_pad] or CFG.shift_pads[2]).label,
            desc = "Cycles the controller button for Manual downshifts." })
+    -- Reverse Only: one-time purchasable unlock (default $5,000, editable in
+    -- Prices) that reveals a toggle. ON = the brake/reverse input always
+    -- selects reverse gear, even while the car is still rolling forward.
+    local rev_unlock_row: any
+    local rev_toggle_row: any
+    local function rev_unlock_buy()
+        if CFG.reverse_only_unlocked then
+            return
+        end
+        local cost = base_cost_of("reverse_only")
+        if not vise.native.available() then
+            set_status("Not charged (no cash native)")
+            popup("Not charged", "Reverse Only: cash native unavailable")
+            return
+        end
+        local before = CFG.wallet_cached()
+        if cost > 0 then
+            if before >= 0 and before < cost then
+                set_status(string.format("Not enough cash: Reverse Only costs %s", money(cost)))
+                popup("Not enough cash", string.format("Reverse Only costs %s (wallet %s)", money(cost), money(before)))
+                vise.log(string.format("[driftify] REVERSE ONLY UNLOCK denied price=%d wallet=%d", cost, before))
+                return
+            end
+            local ok, v = pcall(vise.native.call, "VISE::_ADD_CASH", "u32,i64->i64", WALLET, -cost)
+            if not ok or type(v) ~= "number" or v < 0 or (before >= 0 and v > before - cost) then
+                set_status("Charge failed (cash error)")
+                popup("Charge failed", "Reverse Only unlock: cash native error")
+                return
+            end
+            CFG.wallet_cache = v
+            if v >= 0 then SHOP_WALLET_LAST = v end
+            vise.log(string.format("[driftify] REVERSE ONLY UNLOCK price=%d wallet=%d -> %d", cost, before, v))
+        end
+        CFG.reverse_only_unlocked = true
+        CFG.reverse_only = true
+        save_cfg()
+        rev_unlock_row.hidden = true
+        rev_toggle_row.hidden = false
+        rev_toggle_row.value = true
+        CFG.sync_reverse_ui()
+        DRIVE.on_capability_changed()
+        if CFG.trans_menu ~= nil and CFG.trans_menu.select ~= nil then
+            CFG.trans_menu:select("reverse_only")
+        end
+        set_status("Reverse Only unlocked: ON")
+        popup("Driftify", "Reverse Only unlocked. Reverse button now only reverses.")
+    end
+    rev_unlock_row = UI.action("Unlock Reverse Only", rev_unlock_buy, {
+        id = "reverse_only_unlock",
+        badge = (function()
+            local rc = base_cost_of("reverse_only")
+            return if rc > 0 then money(rc) else "Free"
+        end)(),
+        desc = "One-time unlock: reverse button only reverses.",
+        hidden = CFG.reverse_only_unlocked,
+    })
+    rev_toggle_row = UI.toggle("Reverse only", CFG.reverse_only, function(on: boolean)
+        if not CFG.reverse_only_unlocked then
+            set_status("Reverse Only is locked")
+            rev_toggle_row.value = false
+            return
+        end
+        CFG.reverse_only = on
+        save_cfg()
+        if not on then
+            -- Give the gearbox its stock range back if Reverse Only was
+            -- holding gear 0 when the toggle was switched off.
+            local veh = get_current_vehicle()
+            if veh ~= nil and DRIVE.count >= 2 then
+                DRIVE.set_range(veh, DRIVE.count, 0)
+            end
+            DRIVE.last_max = -99
+            DRIVE.last_min = -99
+        end
+        DRIVE.on_capability_changed()
+        CFG.sync_reverse_ui()
+        set_status("Reverse Only " .. (if on then "ON" else "OFF"))
+    end, { id = "reverse_only", desc = "ON: reverse input only reverses. OFF: stock.", hidden = not CFG.reverse_only_unlocked })
     CFG.ui_trans_mode = mode_row
     CFG.ui_trans_gear = gear_row
-    return UI.menu("Transmission", { mode_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row })
+    CFG.ui_rev_unlock = rev_unlock_row
+    CFG.ui_rev_toggle = rev_toggle_row
+    return UI.menu("Transmission", { mode_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row })
 end
 
 local function make_drift_rows(): { any }
@@ -5155,7 +5340,7 @@ local function make_price_rows(): { any }
             step = if maxp > 100000 then 2500 else PRICE_EDIT_STEP,
             value = c,
             format = "$%d",
-            desc = if entry.id == "front_grip" or entry.id == "drivetrain_swap" then "One-time unlock price." else "T2 x2.5, T3 x5.",
+            desc = if entry.id == "front_grip" or entry.id == "drivetrain_swap" or entry.id == "reverse_only" then "One-time unlock price." else "T2 x2.5, T3 x5.",
             on_select = function()
                 UI.keyboard({
                     title = entry.label .. " price",
