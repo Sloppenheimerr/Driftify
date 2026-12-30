@@ -126,7 +126,10 @@ constexpr std::size_t kTransmissionFinalDriveOffset = 0x78u;
 constexpr std::size_t kTransmissionMaxSpeedScaleOffset = 0x7Cu;
 constexpr std::size_t kTransmissionGearRatioTableOffset = 0x28u;
 constexpr std::size_t kTransmissionCurrentGearOffset = 0xC4u;
+constexpr std::size_t kTransmissionBlendOffset = 0xC8u;
 constexpr std::size_t kTransmissionGearCountOffset = 0xD4u;
+constexpr std::size_t kTransmissionReverseIndexOffset = 0xE4u;
+constexpr std::size_t kTransmissionForwardIndexOffset = 0xE8u;
 
 constexpr std::size_t kC11CustomSpeedMult0Offset = 0xCD0u;
 constexpr std::size_t kC11CustomSpeedMult1Offset = 0xCD4u;
@@ -1478,6 +1481,70 @@ void handle_rpc(std::string_view payload_view) noexcept
                                         "{\"id\":%llu,\"ok\":1,\"g\":%d,\"c\":%d}",
                                         static_cast<unsigned long long>(id),
                                         static_cast<int>(gear), static_cast<int>(count));
+            if (n > 0)
+                send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
+        if (op == "rev") {
+            // Reverse Only kick: the gear-range native only clamps max/min and
+            // the gear indices; the transmission still blends its effective
+            // ratio over time and picks forward/reverse from the forward gear
+            // index. While engaged, pin forward index 0 (reverse) and blend 0
+            // (reverse ratio) every tick; on release restore the saved forward
+            // index and reset the blend so forward driving resumes at once.
+            const uintptr_t tx = resolve_transmission(veh_ptr);
+            if (tx == 0u) {
+                respond_id_ok(id, false);
+                return;
+            }
+            int64_t mode = 0;
+            if (!json_int64(body, "m", mode) || mode < 0 || mode > 2) {
+                respond_id_ok(id, false);
+                return;
+            }
+            int32_t cur_gear = 0;
+            int32_t old_e8 = 0;
+            int32_t old_c8 = 0;
+            if (!read_val(tx + kTransmissionCurrentGearOffset, cur_gear) ||
+                !read_val(tx + kTransmissionForwardIndexOffset, old_e8) ||
+                !read_val(tx + kTransmissionBlendOffset, old_c8)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            bool wrote = true;
+            if (mode == 1) {
+                int32_t rev_idx = 0;
+                if (!read_val(tx + kTransmissionReverseIndexOffset, rev_idx) ||
+                    rev_idx < 0 || rev_idx > 64)
+                    rev_idx = 0;
+                const float blend = 0.0f;
+                wrote = write_val(tx + kTransmissionForwardIndexOffset, rev_idx) &&
+                        write_val(tx + kTransmissionBlendOffset, blend);
+            } else if (mode == 2) {
+                int64_t restore = 0;
+                if (!json_int64(body, "e", restore)) {
+                    respond_id_ok(id, false);
+                    return;
+                }
+                int32_t idx = static_cast<int32_t>(restore);
+                if (idx < 0 || idx > 64)
+                    idx = 0;
+                const float blend = 0.0f;
+                wrote = write_val(tx + kTransmissionForwardIndexOffset, idx) &&
+                        write_val(tx + kTransmissionBlendOffset, blend);
+            }
+            int32_t now_e8 = 0, now_c8 = 0;
+            if (!read_val(tx + kTransmissionForwardIndexOffset, now_e8) ||
+                !read_val(tx + kTransmissionBlendOffset, now_c8)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            const int n = std::snprintf(out, sizeof(out),
+                                        "{\"id\":%llu,\"ok\":%d,\"g\":%d,\"e8\":%d,\"oe\":%d,\"c8\":%d}",
+                                        static_cast<unsigned long long>(id), wrote ? 1 : 0,
+                                        static_cast<int>(cur_gear), static_cast<int>(now_e8),
+                                        static_cast<int>(old_e8), static_cast<int>(now_c8));
             if (n > 0)
                 send_response(out, static_cast<std::size_t>(n));
             return;

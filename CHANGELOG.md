@@ -29,7 +29,15 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 - **Same-frame Reverse Only fast path:** press/release detection and the gear
   range switch now run every tick instead of on the 20 Hz shift-update throttle
   (was up to ~50–100 ms of script-side lag before reverse engaged or released).
-  Unlock, toggle and delay are saved in `driftify_cfg_v2`
+- **Reverse kick (removes the game's forward→reverse gear pause):** the
+  gear-range native only clamps the gear indices; the transmission still
+  blends its effective ratio and keeps selecting the forward ratio until the
+  game decides to reverse. New driftify-core `rev` RPC pins the transmission's
+  forward ratio index to the reverse index and the ratio blend to the reverse
+  ratio every tick while Reverse Only is held, and restores the saved forward
+  index on release. Reverse torque now applies on the press frame instead of
+  after the stock gear-change pause (needs the rebuilt `driftify-core.asi`).
+- Unlock, toggle and delay are saved in `driftify_cfg_v2`
   (`reverse_only_unlocked`, `reverse_only`, `reverse_delay`).
 
 ---

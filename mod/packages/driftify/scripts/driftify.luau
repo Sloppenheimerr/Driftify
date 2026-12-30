@@ -3015,6 +3015,8 @@ local DRIVE: { [string]: any } = {
     rev_hashes = { 0x6E1F639B, 0xD1887B3F },
     rev_holding = false, -- fast path currently forces reverse gear 0
     rev_since = nil :: number?, -- clock when the reverse input was first held
+    rev_e8 = nil :: number?, -- saved forward ratio index restored on release
+    rev_kick = false, -- plugin transmission kick currently active
     -- Rev-limiter plateau detection: highest rpm seen in the current gear and
     -- when it last rose. Lets low-revving cars whose limiter sits below the
     -- configured upshift RPM still upshift instead of bouncing in one gear.
@@ -3074,6 +3076,35 @@ DRIVE.reverse_held = function(): boolean
         end
     end
     return false
+end
+
+-- Reverse kick (driftify-core "rev" RPC): the gear-range native only clamps
+-- the gear indices; the transmission still blends its effective ratio over
+-- time and picks forward/reverse from its forward ratio index. While engaged,
+-- pin the forward ratio index to reverse and the blend to the reverse ratio
+-- every tick so reverse torque applies immediately; on release restore the
+-- saved forward index and reset the blend so forward driving resumes at once.
+DRIVE.reverse_kick = function(veh: any, engage: boolean): boolean
+    local h = handle_hex(veh)
+    if h == nil then
+        return false
+    end
+    if engage then
+        local res = core_call("rev", { h = h, m = 1 })
+        if res ~= nil and res.ok == 1 then
+            if DRIVE.rev_e8 == nil and type(res.oe) == "number" then
+                DRIVE.rev_e8 = math.floor(res.oe)
+            end
+            DRIVE.rev_kick = true
+            return true
+        end
+        return false
+    end
+    local e = if type(DRIVE.rev_e8) == "number" then DRIVE.rev_e8 else 0
+    core_call("rev", { h = h, m = 2, e = e })
+    DRIVE.rev_e8 = nil
+    DRIVE.rev_kick = false
+    return true
 end
 
 -- Called when the enable state changed (Options toggle or Kerosene detected
@@ -3232,6 +3263,8 @@ DRIVE.forget = function()
     DRIVE.rpm_peak_at = 0.0
     DRIVE.rev_holding = false
     DRIVE.rev_since = nil
+    DRIVE.rev_e8 = nil
+    DRIVE.rev_kick = false
 end
 
 -- Restores the game's stock gear range on the car Driftify was driving.
@@ -3240,6 +3273,9 @@ DRIVE.detach = function(veh: any?)
         return
     end
     local v = if veh ~= nil then veh else LAST_VEH
+    if v ~= nil and DRIVE.rev_kick then
+        DRIVE.reverse_kick(v, false)
+    end
     if v ~= nil and DRIVE.count >= 2 then
         DRIVE.set_range(v, DRIVE.count, 0)
     end
@@ -3424,6 +3460,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         local held = DRIVE.reverse_held()
         if held then
             if DRIVE.rev_holding then
+                DRIVE.reverse_kick(veh, true)
                 if clock >= DRIVE.reassert_at then
                     DRIVE.set_range(veh, 0, 0)
                     DRIVE.last_max = 0
@@ -3439,11 +3476,13 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             end
             if clock - since >= CFG.reverse_delay then
                 DRIVE.rev_since = nil
+                DRIVE.rev_e8 = nil
                 DRIVE.rev_holding = true
                 DRIVE.set_range(veh, 0, 0)
                 DRIVE.last_max = 0
                 DRIVE.last_min = 0
                 DRIVE.reassert_at = clock + 5.0
+                DRIVE.reverse_kick(veh, true)
                 DRIVE.gear = 0
                 DRIVE.cache_vkey = vkey
                 DRIVE.cache_gear = 0
@@ -3453,9 +3492,13 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             end
             -- Waiting for the delay: the normal gearbox keeps working for now.
         elseif DRIVE.rev_holding then
-            -- Released: restore the gear range on the same tick.
+            -- Released: restore the transmission blend and gear range on the
+            -- same tick.
             DRIVE.rev_holding = false
             DRIVE.rev_since = nil
+            if DRIVE.rev_kick then
+                DRIVE.reverse_kick(veh, false)
+            end
             if mode == 0 then
                 DRIVE.set_range(veh, DRIVE.count, 0)
                 DRIVE.last_max = DRIVE.count
@@ -3475,6 +3518,9 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         -- Reverse Only was switched off while holding: restore the range.
         DRIVE.rev_holding = false
         DRIVE.rev_since = nil
+        if DRIVE.rev_kick then
+            DRIVE.reverse_kick(veh, false)
+        end
         if mode == 0 then
             DRIVE.set_range(veh, DRIVE.count, 0)
             DRIVE.last_max = DRIVE.count
@@ -5008,6 +5054,9 @@ local function make_trans_menu(): any
             -- Give the gearbox its stock range back if Reverse Only was
             -- holding gear 0 when the toggle was switched off.
             local veh = get_current_vehicle()
+            if veh ~= nil and DRIVE.rev_kick then
+                DRIVE.reverse_kick(veh, false)
+            end
             if veh ~= nil and DRIVE.count >= 2 then
                 DRIVE.set_range(veh, DRIVE.count, 0)
             end
@@ -5015,6 +5064,7 @@ local function make_trans_menu(): any
             DRIVE.last_min = -99
             DRIVE.rev_holding = false
             DRIVE.rev_since = nil
+            DRIVE.rev_e8 = nil
         end
         DRIVE.on_capability_changed()
         CFG.sync_reverse_ui()

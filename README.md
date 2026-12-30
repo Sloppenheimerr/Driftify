@@ -78,7 +78,10 @@ folder.
   slider (0.00–1.00 s, default 0.00). ON forces reverse gear whenever the
   brake/reverse input is held, even while rolling forward, in all transmission
   modes (including Stock Auto); the same-frame fast path engages on the first
-  tick at 0.00 s. OFF keeps the stock brake/reverse behavior.
+  tick at 0.00 s, and the plugin's `rev` RPC pins the transmission ratio
+  index/blend to reverse each tick so reverse torque applies immediately
+  instead of after the stock gear-change pause. OFF keeps the stock
+  brake/reverse behavior.
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.
