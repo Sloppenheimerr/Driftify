@@ -251,7 +251,9 @@ powershell -ExecutionPolicy Bypass -File tools\build_unstable.ps1
   RWD), so scaling it toward RWD never changed anything. Drivetrain is now a
   Drift tab submenu: one-time `$5,000` unlock, then a per-car Layout row cycling
   **RWD -> AWD -> FWD** with absolute `fDriveBiasFront` 0.00 / 0.50 / 1.00
-  written to the real brake/steer pair. Per-car values are saved in
+  written to the real brake/steer pair (`+0x64` / `+0x68`) **and** the
+  normalized `fDriveBias` scalar (`+0x60`) the game's handling refresh uses to
+  re-derive that pair. Per-car values are saved in
   `driftify_car_tiers_v2.drive_layouts`; the unlock lives in `driftify_cfg_v2`.
   The row badge, Stats > Drive bias and the speedometer layout line all update.
 - **Mod shop rows can show "Out of Stock" / a stale price — open, workaround:**

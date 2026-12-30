@@ -111,6 +111,7 @@ constexpr uint32_t kHandlingMapControlOffset = 0x38u;
 constexpr uint32_t kHandlingMapGroupSize = 0x90u;
 constexpr uint32_t kHandlingMapMaxGroups = 1u << 20;
 constexpr std::size_t kBrakeDataSize = 0x210u;
+constexpr std::size_t kBrakeDriveBiasScalarOffset = 0x60u;
 constexpr std::size_t kBrakeDriveBiasFrontOffset = 0x64u;
 constexpr std::size_t kBrakeDriveBiasRearOffset = 0x68u;
 constexpr std::size_t kBrakeForceOffset = 0xB4u;
@@ -818,7 +819,13 @@ bool write_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
                 front = 2.0f * value;
                 rear = 2.0f - front;
             }
-            return write_val(target.target_addr, front) && write_val(target.aux_addr, rear);
+            // The game keeps the normalized fDriveBias scalar at +0x60 and
+            // may re-derive the +0x64/+0x68 pair from it (handling functor
+            // 0xEF9B30). Write all three so the layout survives that refresh.
+            const float scalar = std::clamp(value, 0.0f, 1.0f);
+            return write_val(target.target_addr, front) &&
+                   write_val(target.aux_addr, rear) &&
+                   write_val(target.component_addr + kBrakeDriveBiasScalarOffset, scalar);
         }
         return write_val(target.target_addr, value);
     }

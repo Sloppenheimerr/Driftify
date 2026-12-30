@@ -12,7 +12,28 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
-## 2026-12-30 — Tune page: per-car upgrade sliders + Prices moved to F6 / LB+Left
+## 2026-12-30 - Fix: Drivetrain layout could be reverted by the game's handling refresh
+
+### Fixed
+- **RWD / AWD / FWD switch now updates the whole drive-bias state, not just the
+  derived pair.** The plugin wrote `fDriveBiasFront` / `fDriveBiasRear` at the
+  brake/steer block `+0x64` / `+0x68`, but the game also keeps the normalized
+  `fDriveBias` scalar at `+0x60`; its handling functor (`0xEF9B30`) re-derives
+  the `+0x64` / `+0x68` pair from that scalar. Writes from the menu could
+  therefore read back correctly and then be restored to stock on the game's
+  next handling refresh. The plugin now writes `+0x60` together with `+0x64`
+  and `+0x68`, so the selected layout (RWD 0/1, AWD 1/1, FWD 1/0) stays intact
+  and reaches the game's drive data (`0x5191270`) split and per-axle drive
+  flags.
+
+### Tests
+- Plugin regression test now checks the `+0x60` scalar alongside `+0x64` /
+  `+0x68` for both direct `set` and batched `set_many`
+  (`RESULT failures=0`). Unstable build only; stable `v0.2` untouched.
+
+---
+
+## 2026-12-30 - Tune page: per-car upgrade sliders + Prices moved to F6 / LB+Left
 
 ### Added
 - **Separate Tune page (Direct2D):** opens with **F6** or **LB + D-Pad Left** by
