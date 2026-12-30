@@ -14,29 +14,24 @@ script's synchronous `driftify:rpc` host events.
 
 ## Layout
 
+This repository carries the **source only** (no tests, no build artifacts, no release zip).
+
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The shipped mod package (copy into `%LOCALAPPDATA%\vodka-continued\packages\driftify\`): `vise.mod.json`, `scripts\driftify.luau`, `modshop\driftify.modshop.json`, `plugins\driftify-core.asi` |
-| `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` event) |
-| `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu renderer and click-through layered overlay window/thread |
-| `plugin\build.ps1` | Builds the plugin with MSVC x64 and copies it to `dist\` and the package |
-| `plugin\test\driftify_core_test.cpp` | Offline plugin test: fake VISE host + fake 1.0.2.1 image memory |
-| `plugin\test\overlay_preview.cpp` | Offline Direct2D preview tool: renders a `driftify:ui` model JSON to PNG |
-| `plugin\test\validate_package.cpp` | Optional package-manifest check using VISE's own `mod_package.hpp` |
-| `plugin\test\run_tests.ps1` | Builds and runs the plugin test(s) |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau`, `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
+| `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
+| `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
 | `third_party\vise\include\vise.h` | VISE public C ABI header (needed to build the plugin) |
 | `third_party\vise\LICENSE` | VISE MIT license text |
-| `tests\run_test.luau` | Offline Luau logic test harness (mock VISE, fake cars, mock plugin over `vise.events`) |
-| `tests\make_migrate.js` | Derives `run_migrate.luau` (saved-data migration test) from `run_test.luau` |
-| `tests\build_test.js` | Inlines the mock `ui_kit.luau` + `driftify.luau` into the harness |
-| `tests\ui_kit.luau` | Minimal mock of the real `scripts\lib\ui_kit` for the tests |
-| `tests\run_ui_test.luau` | Offline unit test for the Direct2D side-menu Lua layer (navigation, rows, pad, keypad) |
-| `tests\build_ui_test.js` | Extracts the `@@D2D_UI_BEGIN@@`…`@@D2D_UI_END@@` block from `driftify.luau` into `run_ui_test_combined.luau` |
 | `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (24 parts) byte-for-byte |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
-| `dist\driftify-core.asi` | Prebuilt plugin |
-| `dist\Driftify-Mod.zip` | Snapshot of the share package (`Driftify-Mod\`) at the time this source folder was built |
-| `CHANGELOG.md` | Additions and changes log (same file as `Desktop\Driftify-Changelog.md`) |
+| `CHANGELOG.md` | Additions and changes log (only the changes since the last posted website build) |
+| `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
+
+The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
+share package/zip (`Driftify-Mod\`, `Driftify-Mod.zip`) are kept locally on the
+author's Desktop and are **not** part of this repository.
 
 The share package itself (`Driftify-Mod\` + `Driftify-Mod.zip` on the Desktop)
 contains only `files\packages\driftify\` plus the installer, README/NOTICE/LICENSE
@@ -136,36 +131,20 @@ folder.
 Prerequisites (Windows x64):
 
 - Visual Studio 2022 Build Tools with the C++ x64 toolset (`cl.exe`, `vcvars64.bat`).
-- Node.js (for the manifest generator and the Luau test builder).
-- Luau CLI (`luau.exe`) to run the Luau tests (e.g. from the Luau release or a
-  local Luau build).
+- Node.js (only for the ModShop manifest generator).
 
 ```powershell
 # 1. Plugin -> plugin\bin\driftify-core.asi, dist\driftify-core.asi,
 #    mod\packages\driftify\plugins\driftify-core.asi
 powershell -ExecutionPolicy Bypass -File plugin\build.ps1
 
-# 2. Plugin offline test (fake host + fake game memory)
-powershell -ExecutionPolicy Bypass -File plugin\test\run_tests.ps1
-#    optional package manifest validation with VISE's own scanner:
-#    powershell -ExecutionPolicy Bypass -File plugin\test\run_tests.ps1 `
-#      -ViseCoreInclude C:\path\to\VISE\core\include
-
-# 3. Mod-shop manifest (reproduces the shipped file byte-for-byte)
+# 2. Mod-shop manifest (reproduces the shipped file byte-for-byte)
 node tools\gen_modshop_manifest.js
-
-# 4. Luau logic tests (run from the tests folder; pass your luau.exe path if
-#    it is not on PATH)
-cd tests
-node build_test.js
-luau run_test_combined.luau
-node make_migrate.js
-node build_test.js run_migrate.luau
-luau run_migrate_combined.luau
 ```
 
-`plugin\build.ps1` and `plugin\test\run_tests.ps1` accept `-VcVars <vcvars64.bat>`
-and `-SdkInclude <vise.h folder>` if auto-detection does not find your toolchain.
+`plugin\build.ps1` accepts `-VcVars <vcvars64.bat>` and `-SdkInclude <vise.h folder>`
+if auto-detection does not find your toolchain. The offline tests are local
+tooling (not shipped in this repository).
 
 ---
 
@@ -175,9 +154,9 @@ and `-SdkInclude <vise.h folder>` if auto-detection does not find your toolchain
   - `scripts\driftify.luau` hot-reloads when saved.
   - `plugins\driftify-core.asi`, `vise.mod.json` and `modshop\driftify.modshop.json`
     changes take effect on the next game start.
-- Share package: copy `mod\packages\driftify\` over
-  `Driftify-Mod\files\packages\driftify\`, then re-zip `Driftify-Mod\` as
-  `Driftify-Mod.zip` and refresh `dist\Driftify-Mod.zip` here.
+- Share package (local, not in this repo): build the plugin, copy
+  `mod\packages\driftify\` over `Driftify-Mod\files\packages\driftify\`, then
+  re-zip `Driftify-Mod\` as `Driftify-Mod.zip`.
 - Uninstall from a machine: delete
   `%LOCALAPPDATA%\vodka-continued\packages\driftify\` (and
   `scripts\.data\driftify.json` to drop saved tiers). `vise_core.dll` is the
@@ -210,8 +189,6 @@ and `-SdkInclude <vise.h folder>` if auto-detection does not find your toolchain
   written to the real brake/steer pair. Per-car values are saved in
   `driftify_car_tiers_v2.drive_layouts`; the unlock lives in `driftify_cfg_v2`.
   The row badge, Stats > Drive bias and the speedometer layout line all update.
-  Tests cover the unlock, locked/insufficient-cash refusals and the full cycle
-  on a stock-RWD car.
 - **Mod shop rows can show "Out of Stock" / a stale price — open, workaround:**
   select the item and press BUY / Enter / pad A; Driftify's script intercepts
   the purchase, charges the Driftify wallet at the F5 price and applies the
@@ -221,7 +198,7 @@ and `-SdkInclude <vise.h folder>` if auto-detection does not find your toolchain
 
 ## License and credits
 
-- Driftify's own files (script, plugin, manifest, tests, tools, docs) are MIT
+- Driftify's own files (script, plugin, manifest, tools, docs) are MIT
   licensed — see `LICENSE`.
 - `plugin\driftify_core.cpp` adapts field hashes/offsets and memory helpers from
   VISE core (`vehicle_handling_natives.cpp`, MIT) — see `NOTICE.md`.

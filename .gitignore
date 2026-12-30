@@ -1,3 +1,5 @@
 plugin/bin/
+dist/
+mod/packages/driftify/plugins/
 tests/*_combined.luau
 tests/run_migrate.luau
