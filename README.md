@@ -47,9 +47,10 @@ folder.
 ## How it works
 
 - `scripts\driftify.luau` is the mod logic: the Direct2D side-menu model and
-  navigation (Drift / Handling / Stats / Club / Prices, submenus, numeric price
-  keypad), per-car tiers keyed by `<model>|<plate>`, mod-shop labels and price
-  sync, the drivetrain controller and the speedometer HUD.
+  navigation (main F5 page: Drift / Handling / Stats / Club; separate Tune page:
+  Sliders / Prices; submenus, numeric price keypad), per-car tiers keyed by
+  `<model>|<plate>`, mod-shop labels and price sync, the drivetrain controller
+  and the speedometer HUD.
 - The F5 menu is rendered by `driftify-core.asi` with **Direct2D + DirectWrite**
   (`plugin\driftify_overlay.hpp`): the script sends the current screen as a
   view-model on the `driftify:ui` host event and the plugin draws a compact
@@ -70,6 +71,18 @@ folder.
   amber card says **"Driftify needs an update"**, shows current and latest
   versions, and points at the GitHub releases page for 12 seconds. Offline or
   failed checks stay silent; equal/older releases show nothing.
+- **Tune page (F6 or LB + D-Pad Left by default):** a separate Direct2D page
+  with **Sliders** and **Prices** tabs: the old Prices tab moved off the main
+  F5 page, and the Sliders tab has continuous per-car sliders for every upgrade
+  where one applies - Drift Kit stage 0-3, Engine Power x0.50-5.00, Low-Speed
+  Traction x0.00-1.00, High-Speed Traction x1.00-2.50, Take-Off Acceleration
+  x1.00-2.00, Top Speed +0-50%, Brake Force x1.00-2.50 and Reinforced Chassis
+  deformation x0.10-1.00. Sliders show the car's tier value until moved; moving
+  one saves a per-car override that replaces that upgrade's tier value (matching
+  the tier value again clears the override). **Reset sliders to tiers** clears
+  all overrides on the current car (two-step confirm), and **Reset car to stock**
+  clears them too. The tune shortcut is rebindable in Options and is kept
+  distinct from the main menu shortcut (F5 / LB + D-Pad Right).
 - Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
   **Engine Power** (×1.4/1.9/2.5), **Take-Off Acceleration** (final drive
   ×1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier — same

@@ -12,6 +12,57 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-30 — Tune page: per-car upgrade sliders + Prices moved to F6 / LB+Left
+
+### Added
+- **Separate Tune page (Direct2D):** opens with **F6** or **LB + D-Pad Left** by
+  default (main F5 page remains F5 / LB + D-Pad Right). Only one page is open at
+  a time; the other shortcut switches straight to it, game controls are blocked
+  while either page is open, and both hide HUD cards/notices while open. The
+  loaded startup card's second line now shows `Tune: F6 / LB+Left | v0.2.0`.
+- **Sliders tab:** continuous per-car sliders for every upgrade where one
+  applies: **Drift Kit** stage 0-3 (`0/3`-`3/3`), **Engine Power** x0.50-5.00,
+  **Low-Speed Traction** x0.00-1.00, **High-Speed Traction** x1.00-2.50,
+  **Take-Off Acceleration** x1.00-2.00 (gears + matching max flat speed),
+  **Top Speed** +0-50% (max flat speed follows as x(1 + pct * 0.012)), **Brake
+  Force** x1.00-2.50 and **Reinforced Chassis** deformation x0.10-1.00. Steps
+  are 0.05 (top speed 1%, Drift Kit 1 stage); values are applied live and
+  verified by readback like tier purchases.
+- **Per-car slider overrides:** with no override a slider shows the value
+  derived from the current tier (or stock); moving it saves a per-car override
+  in `driftify_car_tiers_v2.slider_overrides` that replaces that upgrade's tier
+  value (Drift Kit affects kit fit, reduce-grip and its 1.2x T3 power multiplier;
+  Engine Power multiplies with the Drift Kit T3 bonus). Sliding back to the
+  tier value clears the override; matching tier/stock values are marked
+  `[tier]`, custom values `[custom]`. Overrides persist per specific car, apply
+  on entry under the same auto-apply / options rules as other tuning, are part
+  of the cached-entry fast path, and are cleared by **Reset sliders to tiers**
+  (two-step confirm) or **Reset car to stock**.
+- **Prices moved to the Tune page:** the main F5 page now has four tabs
+  (Drift / Handling / Stats / Club); the existing price sliders, keypad entry
+  and "Set all prices to $0" live in the Tune page's second tab (Sliders /
+  Prices). Price sync, tier badges, unlock price badges and mod-shop price
+  pushes behave as before.
+- **Rebindable Tune shortcut:** new Options rows **Tune key (keyboard)** and
+  **Tune key (controller)** cycle F6 / F8 / F9 / HOME / INSERT / END and
+  LB+Left / RB+Left / RB+Right / LS+RS while skipping the main shortcut; the
+  main shortcut cycles skip the tune binding too. Both save under
+  `driftify_cfg_v2` (`tune_key`, `tune_pad`); old configs get F6 / LB+Left
+  (or the next free key/pad if their main binding already uses it).
+
+### Tests
+- Offline logic harness adds tune-page coverage: four main tabs, Sliders +
+  Prices placement, all eight slider rows, every slider's applied effect,
+  Drift Kit + Engine Power stacking, Top Speed max-vel scaling, per-car
+  isolation, override persistence, sliding back to a tier value, two-step
+  Reset sliders, Reset car clearing sliders, default/rebound F6/LB+Left
+  shortcut polling and key/pad cycles skipping collisions
+  (`RESULT failures=0`).
+- Script remains below VISE's 262,144-byte source cap (253,503 bytes LF;
+  ~260.2 KB if checked out CRLF) and `luau-compile` passes.
+
+---
+
 ## 2026-12-30 — Fix: unstable script skipped over VISE's 262,144-byte source limit
 
 ### Fixed
