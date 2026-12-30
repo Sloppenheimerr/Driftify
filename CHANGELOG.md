@@ -12,6 +12,26 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-29 — Drift Kit T2 back to reduce-grip; Drift Assist removed
+
+### Changed
+- **Drift Kit T2 is back to lower grip:** every car with Drift Kit T2 sets the
+  game's reduce-grip flag (`SET_VEHICLE_REDUCE_GRIP`); T3 keeps reduce-grip and
+  adds the 1.2x engine power tune. T1 remains the real Drift Setup item only.
+  Same tiers and prices as before.
+- **Drift Assist (throttle control, counter-steer, drift gear hold) removed:**
+  the experimental T2/T3 Assistances, the `Drift Settings > Drift assist`
+  toggle, the `driftify_cfg_v2.drift_assist` setting, the control-input
+  takeover, and Drift Kit T2+ defaulting the car to Driftify Auto are gone.
+  Stock Auto is the default unless the car has an explicitly saved mode. The
+  `assist` field was also dropped from the `SLOW tick` diagnostic log. Low-Speed
+  Traction / High-Speed Traction (WIP) are unchanged.
+- Tests updated: Drift Kit T1/T2/T3 behaviour, reduce-grip on entry/reset, and
+  the removed assist scaffolding; Luau logic, migration and UI tests pass
+  (`RESULT failures=0`).
+
+---
+
 ## 2026-12-29 — Traction upgrades marked WIP
 
 ### Changed
@@ -31,8 +51,8 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 - **Take-Off Acceleration is now unconditional**: each tier also sets
   `max_vel_mult` (×1.15 / 1.30 / 1.50) so `fInitialDriveMaxFlatVel` rises by the
   same factor as the final drive (same top speed, more wheel torque), and it no
-  longer defaults the car to Driftify Auto — only Drift Kit T2+ Assistances do,
-  so buying Take-Off leaves the stock gearbox in charge. Same id, tiers and
+  longer defaults the car to Driftify Auto, so buying Take-Off leaves the
+  stock gearbox in charge. Same id, tiers and
   prices; saved tiers keep working (the new max-vel scaling applies to them).
 - **New upgrade — Brake Force** (Handling tab, base $2,000): `fBrakeForce`
   ×1.15 / ×1.30 / ×1.50. Unconditional: shorter stops, no gearbox/top-speed/
@@ -74,7 +94,7 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 ### Changed
 - `driftify.luau`: the `SLOW tick` diagnostic (>= 20 ms) now names where the
   time went: `sample(bank=.. save=..)`, `ui(poll=.. sync=..)`, `combo`,
-  `block`, `menusync`, `assist`, plus the original drive / sample / hud /
+  `block`, `menusync`, plus the original drive / sample / hud /
   other. Drift banks log `BANKCOST ms total=.. save=..` when they take >= 4 ms.
   (Diagnostics only — no behaviour change.)
 - `driftify_overlay.hpp`: the topmost re-assert from the entry below now runs
@@ -378,34 +398,6 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
-## 2026-12-29 — Drift Kit tiers clarified; T2/T3 WIP; smoother gear hold
-
-### Changed
-- **Drift Kit tiers split by function:**
-  - **T1 — Drift Kit:** fits the real Drift Setup item only. No assistance, no
-    input takeover, and no Driftify Auto default (Stock Auto remains default
-    unless the car has Take-Off). This is the safe tier to use while the
-    assistances are still being tuned.
-  - **T2 — Assistances (work in progress):** Drift Setup + Drift Assist
-    (throttle control, counter-steer, drift gear hold). Uses assist level 2
-    tuning; Driftify Auto becomes the default for these cars.
-  - **T3 — Throttle Power (work in progress):** same Assistances plus the
-    1.2x engine power tune.
-  - UI row desc and per-tier shop/about labels now name T1 Drift Kit,
-    T2 Assistances (work in progress) and T3 Throttle Power (work in progress).
-- **Drift gear hold (T2/T3) tuned for low-speed slides that were bogging:**
-  the hold now survives **0.9 s** of straight transition (was 0.45 s), the
-  drift upshift point is **+500 rpm** (cap 7250 rpm) for T2/T3, and while
-  sliding the gearbox **downshifts earlier at 3800 rpm** instead of waiting for
-  2600 rpm so the car gets back into torque sooner. Anti-stall now drops one
-  gear at a time instead of jumping straight to 1st. These changes target the
-  repeated 3rd-gear bog / speed drop seen in the 34 s clip while T1 stays
-  assist-free.
-- README/changelog updated. Offline `run_test` and `run_migrate` pass
-  (`RESULT failures=0`).
-
----
-
 ## 2026-12-29 — Share package trimmed: VISE installed separately
 
 ### Changed
@@ -423,79 +415,6 @@ build (Route 2)" snapshot, which is the posted build) is kept in
   https://github.com/letilav0/VISE/tree/v1.2.0) to the share package.
 - README and source README updated: requirements are an existing stock VISE
   1.2.x install (tested 1.2.0 and 1.2.1); VISE is no longer redistributed.
-
----
-
-## 2026-12-29 — Drift Kit assist tuning: speed-aware throttle control
-
-### Fixed
-- **Throttle control no longer starves the car mid-drift.** In the first assist
-  build the throttle cut came purely from slip angle, so a slow / large-angle
-  drift (e.g. `slip=+90` at low road speed) dropped to 10% throttle and stopped
-  the car. Throttle control now scales with car speed:
-  - **≤ 6 m/s (~22 km/h):** only extreme spin angles (105° / 100° / 95° for
-    T1 / T2 / T3) trigger a gentle cut, flooring at **80% / 70% / 60%** throttle
-    — slow drifts keep their power and stay alive.
-  - **6–18 m/s:** the start/floor thresholds blend smoothly between the low- and
-    high-speed values.
-  - **≥ 18 m/s (~65 km/h):** the full spin guard applies — starts at
-    **40° / 35° / 30°** and floors at **35% / 22% / 10%** throttle, because high
-    speed plus a big slip angle is where spin-outs happen.
-  - Closing slip (negative slip rate) now eases the cut early as well, and
-    throttle recovers faster (**6.0/s**) once the danger passes.
-- **Drift gear hold covers slow slides:** the speed gate is lowered from 3.0 to
-  **1.5 m/s**, so a slowing drift no longer upshifts and bogs mid-slide.
-- Fixed the assist log label: now `[driftify] DRIFT ASSIST lvl=… slip=… spd=… thr=… steer=…`
-  (was mangled to `DRIFT CFG.assist`, and now includes road speed `spd=`).
-
-### Verified offline
-- Luau full compile clean; `run_test` and `run_migrate` pass (`RESULT failures=0`),
-  including a new low-speed (5 m/s, 70°) vs high-speed (20 m/s, 70°) throttle check.
-
----
-
-## 2026-12-29 — Drift Kit rework: throttle control, counter-steer, drift gear hold
-
-### Changed
-- **Drift Kit reworked** (still tiers 1-3, same prices/items):
-  - The `SET_VEHICLE_REDUCE_GRIP` flag from Tier 2 is **removed** — the raw grip
-    cut made the car unpredictable and spin-prone.
-  - **T1 / T2 / T3** now add progressively stronger **Drift Assist**; T3 still
-    adds the 1.2x power tune.
-  - **Throttle control:** progressively eases (never adds) throttle when the
-    slip angle passes a safe limit — starts at 40° / 35° / 30° and reaches the
-    floor (35% / 22% / 10% throttle) at 95° / 85° / 78°, also looking ahead at
-    how fast the slide is growing. Helps stop the rear from spinning up and
-    throwing the car into a spin.
-  - **Counter-steer:** past a dead angle of 42° / 34° / 27° blends opposite lock
-    toward the direction of travel into steering (max 0.55 / 0.75 / 0.95 input),
-    pointing the nose where the car is actually going. Blends with the player's
-    own steering instead of replacing it.
-  - **Drift gear hold (Gear):** cars with a Drift Kit now default to Driftify
-    Auto; while sliding (≥15° at ≥3 m/s) it holds the current gear and raises the
-    upshift point by +300 / +500 / +700 rpm for T1 / T2 / T3 (cap 7250 rpm,
-    hold grace 0.45 s), so it no longer upshifts mid-drift.
-  - Aids only engage when the slide exceeds the tier thresholds; normal driving
-    writes nothing and makes no extra native calls.
-- **Drift Settings > Drift assist** toggle (default ON, saved as
-  `driftify_cfg_v2.drift_assist`): master switch for all three assists. OFF also
-  stops the drift gear hold.
-- **Input takeover:** while an aid is actively changing throttle or steering,
-  Driftify temporarily takes the car's control-input channel
-  (`VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS` + `_SET_VEHICLE_CONTROL_INPUT_FLOAT`)
-  and forwards the player's raw throttle / steering / brake / handbrake every
-  tick with the assisted values substituted. The override is released the
-  moment it is not needed: straightening up, opening F5, leaving the car,
-  toggling Drift assist OFF, or unloading the script.
-- README + source README updated; offline tests cover tier scaling, sign of
-  counter-steer, throttle easing, forwarded brake/handbrake, override release
-  paths, the Drift assist toggle and the drift gear hold.
-
-### Live status
-- Not yet live-verified in game at the time this entry was written (game
-  closed). The control-input takeover path is based on the game's own vehicle
-  control-input natives; check the F5 Drift Kit feel and the `[driftify] DRIFT ASSIST`
-  lines in `vise.log`.
 
 ---
 

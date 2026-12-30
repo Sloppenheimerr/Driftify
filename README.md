@@ -63,20 +63,12 @@ folder.
   (+8/16/25% plus max flat vel ×1.08/1.18/1.30), **Brake Force** (`fBrakeForce`
   ×1.15/1.30/1.50), **Reinforced Chassis** (`fDeformationScale`
   ×0.75/0.50/0.25), plus the Traction submenu **Low-Speed Traction** and
-  **High-Speed Traction**. Drift Kit T2+ Assistances still default the car to
-  Driftify Auto; a Driftify Auto default is no longer triggered by Take-Off.
-- Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item (no
-  assistance, no input takeover). **T2 Assistances (work in progress)** adds pure
-  script input shaping: speed-aware throttle control (cuts power only when the
-  slide risks a spin-out: gentle at low speed, stricter at high speed),
-  counter-steer (opposite lock toward the direction of travel past a dead angle)
-  and a Driftify Auto drift gear hold (holds gear through a slide, downshifts
-  earlier at 3800 rpm, 0.9 s hold grace). **T3 Throttle Power (work in progress)**
-  adds the 1.2x engine power tune on top of T2. They are toggled by **Drift
-  Settings > Drift assist** (`driftify_cfg_v2.drift_assist`), use the game's
-  vehicle control-input natives (`_SET_VEHICLE_CONTROL_INPUT_FLOAT` +
-  `_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS`) only while actually shaping a control,
-  and never touch `SET_VEHICLE_REDUCE_GRIP`.
+  **High-Speed Traction**.
+- Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item.
+  **T2** adds the game's reduce-grip flag (`SET_VEHICLE_REDUCE_GRIP`, lower
+  grip). **T3** keeps reduce-grip and adds the 1.2x engine power tune. Drift
+  Kit no longer takes over inputs or changes the default transmission mode;
+  Stock Auto stays the default for cars with no saved mode.
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.

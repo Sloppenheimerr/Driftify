@@ -1201,14 +1201,11 @@ local UPGRADES: { Upgrade } = {
         short = "Drift Kit",
         tab = "drift",
         base = 2500,
-        desc = "T1 Kit; T2 Assistances (WIP); T3 Throttle Power (WIP).",
+        desc = "Drift Setup; T2 adds reduce-grip, T3 1.2x power.",
         stages = {
-            { drift_item = true, drift_assist = 0,
-              desc = "Drift Kit: fits the real Drift Setup item. No assistance." },
-            { drift_item = true, drift_assist = 2,
-              desc = "Assistances (work in progress): Drift Setup + throttle control, counter-steer, drift gear hold." },
-            { drift_item = true, drift_assist = 2, power_mult = 1.2,
-              desc = "Throttle Power (work in progress): Assistances + 1.2x engine power." },
+            { drift_item = true },
+            { drift_item = true, reduce_grip = true },
+            { drift_item = true, reduce_grip = true, power_mult = 1.2 },
         },
     },
     -- Handling tab ------------------------------------------------------------
@@ -1343,7 +1340,7 @@ local CFG = {
     -- 1.0 FWD), same key as TIERS. Absent = car's stock layout.
     drive_layouts = {} :: { [string]: number },
     -- Per-car transmission mode: 0 = Stock Auto, 1 = Driftify Auto, 2 = Manual.
-    -- Absent key = default (Auto when the car has Drift Kit T2+ Assistances, else Stock).
+    -- Absent key = default (Stock Auto).
     drive_modes = {} :: { [string]: number },
     -- Per-car Driftify Auto shift RPM thresholds (defaults used when absent).
     drive_up_rpms = {} :: { [string]: number },
@@ -1358,7 +1355,6 @@ local CFG = {
     -- Global custom drivetrain switch (Options toggle). OFF = stock gearbox;
     -- also auto-paused while Kerosene's drivetrain is active.
     drive_enabled = true,
-    drift_assist = true, -- Drift Kit assists (throttle control / counter-steer / gear hold)
     menu_keys = { "F5", "F6", "F8", "F9", "HOME", "INSERT", "END" } :: { string },
     menu_pads = {
         { label = "LB+Right", pad = { "LB", "DPAD_RIGHT" } },
@@ -1708,252 +1704,9 @@ local HUD = {
 -- are rendered by driftify-core.asi from the "driftify:hud" view-model sent by
 -- HUD.sync() at the end of the main tick.
 
--- ---------------------------------------------------------------------------
--- Drift Kit driving assists: throttle control, counter-steer, gear hold
--- ---------------------------------------------------------------------------
--- Drift Kit tiers 1-3 fit the real Drift Setup item and add three active
--- driving aids that only step in once a slide gets deep (the player still
--- initiates and holds the drift):
---   * Throttle control: as the slip angle passes a safe limit the throttle is
---     progressively eased (never added) so the rear tyres stop spinning and
---     the car is less likely to spin out.
---   * Counter-steer: past a dead angle an opposite-lock correction toward the
---     direction of travel is blended into the steering input, pointing the
---     nose where the car is actually going.
---   * Gear hold: DRIVE.update keeps the current gear through a slide and only
---     upshifts near redline instead of shifting mid-drift.
--- Inputs are shaped through the game's vehicle control-input channel
--- (VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT + _SET_VEHICLE_OVERRIDE_CONTROL_INPUTS)
--- only while an aid is actually changing a control. The player's raw pad /
--- keyboard values are read every tick with PAD::GET_CONTROL_NORMAL and
--- forwarded for every drive channel we touch (throttle, steering, brake,
--- handbrake); the override is released the moment the aid is not needed.
--- Below the assist thresholds nothing is written at all.
 -- Seconds since script load, advanced by vise.on_tick(dt). (The VISE Luau
--- sandbox has no os.time/os.clock, so confirmations/assists use this clock.)
+-- sandbox has no os.time/os.clock, so confirmations use this clock.)
 local clock = 0.0
-CFG.assist = {
-    -- Vehicle control-input keys (joaat of the game's input key names).
-    KEY_STEER = 0x74D5E091,
-    KEY_THROTTLE = 0xEA0151DC,
-    KEY_BRAKE = 0x0E83633C,
-    -- Player control actions read with PAD::GET_CONTROL_NORMAL.
-    CTRL_STEER = vise.joaat("INPUT_VEH_MOVE_LR"),
-    CTRL_ACCEL = vise.joaat("INPUT_VEH_ACCELERATE"),
-    CTRL_BRAKE = vise.joaat("INPUT_VEH_BRAKE"),
-    CTRL_HANDBRAKE = vise.joaat("INPUT_VEH_HANDBRAKE"),
-    MIN_SPEED = 4.0,      -- m/s: aids only while sliding at speed
-    MAX_SLIP = 150.0,     -- degrees: beyond this the car is already spun/reversing
-    GEAR_SLIP = 15.0,     -- degrees: slide counts for the drift gear hold
-    GEAR_MIN_SPEED = 1.5, -- m/s: even very slow slides keep the drift gear hold
-    GEAR_HOLD = 0.9,      -- seconds the gear hold survives a straight transition between slides
-    -- Speed scaling for throttle control: below THR_V_LOW m/s a slide gets
-    -- almost full throttle (cutting power there just stops the car); from
-    -- THR_V_HIGH m/s up the full high-speed spin guard applies.
-    THR_V_LOW = 6.0,
-    THR_V_HIGH = 18.0,
-    -- Per-tier tuning: higher tiers step in earlier and correct harder.
-    -- thr_* are the high-speed (>= THR_V_HIGH) throttle guard; thr_low_* are
-    -- the gentle low-speed (<= THR_V_LOW) guard. st_* is counter-steer.
-    TUNE = {
-        { thr_start = 40.0, thr_full = 95.0, thr_min = 0.35, thr_look = 0.05, thr_atk = 8.0, thr_rel = 6.0,
-          thr_low_start = 105.0, thr_low_full = 170.0, thr_low_min = 0.80,
-          st_dead = 42.0, st_gain = 0.016, st_max = 0.55, st_look = 0.04, st_atk = 8.0, st_rel = 4.0,
-          gear_add = 300.0 },
-        { thr_start = 35.0, thr_full = 85.0, thr_min = 0.22, thr_look = 0.06, thr_atk = 10.0, thr_rel = 6.0,
-          thr_low_start = 100.0, thr_low_full = 165.0, thr_low_min = 0.70,
-          st_dead = 34.0, st_gain = 0.021, st_max = 0.75, st_look = 0.05, st_atk = 10.0, st_rel = 4.5,
-          gear_add = 500.0 },
-        { thr_start = 30.0, thr_full = 78.0, thr_min = 0.10, thr_look = 0.07, thr_atk = 12.0, thr_rel = 6.0,
-          thr_low_start = 95.0, thr_low_full = 160.0, thr_low_min = 0.60,
-          st_dead = 27.0, st_gain = 0.027, st_max = 0.95, st_look = 0.06, st_atk = 12.0, st_rel = 5.0,
-          gear_add = 700.0 },
-    },
-    -- runtime state
-    valid = false, slip = 0.0, slip_abs = 0.0, rate = 0.0, speed = 0.0,
-    steer_extra = 0.0, thr_factor = 1.0,
-    active = false, engaged_veh = nil, log_at = 0.0, was_active = false,
-    drift_until = 0.0,
-}
-
-CFG.assist.level = function(): number
-    if CFG.drift_assist == false then
-        return 0
-    end
-    -- T1 is the plain Drift Kit (Drift Setup item only). Assistances start at
-    -- T2; T3 adds Throttle Power on top of the same Assistances (both WIP).
-    if (CUR_TIERS.drift_kit or 0) < 2 then
-        return 0
-    end
-    return 2
-end
-
-CFG.assist.set_override = function(veh: any, on: boolean)
-    pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_OVERRIDE_CONTROL_INPUTS", "h,b->", veh, on)
-end
-
-CFG.assist.read_control = function(action: number): number
-    local ok, v = pcall(vise.native.call, "PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, action)
-    if ok and type(v) == "number" and v == v then
-        return v
-    end
-    return 0.0
-end
-
-CFG.assist.set_input = function(veh: any, key: number, value: number)
-    pcall(vise.native.call, "VEHICLE::_SET_VEHICLE_CONTROL_INPUT_FLOAT", "h,u64,f32,i32->", veh, key, value, 0)
-end
-
-CFG.assist.handbrake_pressed = function(): boolean
-    local ok, v = pcall(vise.native.call, "PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, CFG.assist.CTRL_HANDBRAKE)
-    return ok and v == true
-end
-
--- Hands the vehicle's own control inputs back to the game/player.
-CFG.assist.drop_override = function()
-    if CFG.assist.engaged_veh ~= nil then
-        CFG.assist.set_override(CFG.assist.engaged_veh, false)
-        CFG.assist.engaged_veh = nil
-    end
-end
-
--- Releases the override and clears the output smoothing (page open / stop).
-CFG.assist.release = function()
-    CFG.assist.drop_override()
-    CFG.assist.steer_extra = 0.0
-    CFG.assist.thr_factor = 1.0
-    CFG.assist.active = false
-    CFG.assist.was_active = false
-end
-
--- Full reset when leaving the vehicle / unloading / disabling the toggle.
-CFG.assist.reset = function()
-    CFG.assist.drop_override()
-    CFG.assist.valid = false
-    CFG.assist.slip = 0.0
-    CFG.assist.slip_abs = 0.0
-    CFG.assist.rate = 0.0
-    CFG.assist.speed = 0.0
-    CFG.assist.steer_extra = 0.0
-    CFG.assist.thr_factor = 1.0
-    CFG.assist.active = false
-    CFG.assist.was_active = false
-    CFG.assist.drift_until = 0.0
-end
-
--- Called from the 20 Hz drift sample with the signed slip angle.
-CFG.assist.sample = function(valid: boolean, signed: number, abs_slip: number, speed: number, step: number)
-    if not valid or step <= 0 then
-        CFG.assist.valid = false
-        CFG.assist.slip = 0.0
-        CFG.assist.slip_abs = 0.0
-        CFG.assist.rate = 0.0
-        CFG.assist.speed = 0.0
-        CFG.assist.drift_until = 0.0
-        return
-    end
-    local prev_abs = if CFG.assist.valid then CFG.assist.slip_abs else abs_slip
-    local raw_rate = (abs_slip - prev_abs) / step
-    CFG.assist.rate = if CFG.assist.valid then (CFG.assist.rate + raw_rate) * 0.5 else 0.0
-    CFG.assist.valid = true
-    CFG.assist.slip = signed
-    CFG.assist.slip_abs = abs_slip
-    CFG.assist.speed = speed
-    if abs_slip >= CFG.assist.GEAR_SLIP and speed >= CFG.assist.GEAR_MIN_SPEED then
-        CFG.assist.drift_until = clock + CFG.assist.GEAR_HOLD
-    end
-end
-
--- Per-tick input shaping (only while in a car, menu closed, assist level > 0).
-CFG.assist.apply = function(veh: any, dt: number)
-    local lvl = CFG.assist.level()
-    if lvl <= 0 or not CFG.assist.valid or CFG.assist.speed < CFG.assist.MIN_SPEED or CFG.assist.slip_abs < 1.0 then
-        CFG.assist.release()
-        return
-    end
-    local tune = CFG.assist.TUNE[lvl]
-    -- Fast path: below this tier's activation angles no aid can trigger, so
-    -- skip all control reads (normal driving costs zero extra native calls).
-    local eff_top = CFG.assist.slip_abs + math.max(0.0, CFG.assist.rate) * math.max(tune.thr_look, tune.st_look)
-    if eff_top < math.min(tune.thr_start, tune.st_dead) - 4.0 and not CFG.assist.active then
-        CFG.assist.drop_override()
-        CFG.assist.steer_extra = 0.0
-        CFG.assist.thr_factor = 1.0
-        CFG.assist.was_active = false
-        return
-    end
-    local steer_in = math.clamp(CFG.assist.read_control(CFG.assist.CTRL_STEER), -1.0, 1.0)
-    local thr_in = math.clamp(CFG.assist.read_control(CFG.assist.CTRL_ACCEL), 0.0, 1.0)
-    local brake_in = math.clamp(CFG.assist.read_control(CFG.assist.CTRL_BRAKE), 0.0, 1.0)
-    local hb_in = CFG.assist.handbrake_pressed()
-    local slip_signed = CFG.assist.slip
-    local abs_slip = CFG.assist.slip_abs
-    local rise = math.max(0.0, CFG.assist.rate)
-
-    -- 1) Throttle control: ease (never add) throttle only when the slide
-    --    risks a spin-out. Spin risk rises with car speed: at low speed a big
-    --    angle is a tight drift/donut that needs power to keep going, so the
-    --    guard only starts near a full spin; at high speed it is stricter.
-    --    Slip that is closing (negative rate) also eases the cut early.
-    local sp01 = math.clamp((CFG.assist.speed - CFG.assist.THR_V_LOW) / (CFG.assist.THR_V_HIGH - CFG.assist.THR_V_LOW), 0.0, 1.0)
-    local thr_start = tune.thr_low_start + (tune.thr_start - tune.thr_low_start) * sp01
-    local thr_full = tune.thr_low_full + (tune.thr_full - tune.thr_low_full) * sp01
-    local thr_min = tune.thr_low_min + (tune.thr_min - tune.thr_low_min) * sp01
-    local rate_term = math.clamp(CFG.assist.rate * tune.thr_look, -15.0, 25.0)
-    local eff_thr = math.max(0.0, abs_slip + rate_term)
-    local cut = math.clamp((eff_thr - thr_start) / math.max(1.0, thr_full - thr_start), 0.0, 1.0)
-    local target_thr = 1.0 - cut * (1.0 - thr_min)
-    if target_thr < CFG.assist.thr_factor then
-        CFG.assist.thr_factor = math.max(target_thr, CFG.assist.thr_factor - tune.thr_atk * dt)
-    else
-        CFG.assist.thr_factor = math.min(target_thr, CFG.assist.thr_factor + tune.thr_rel * dt)
-    end
-    local thr_out = thr_in * CFG.assist.thr_factor
-    local thr_active = CFG.assist.thr_factor < 0.999 and thr_in > 0.01
-
-    -- 2) Counter-steer: past the dead angle add opposite lock toward the
-    --    direction of travel. slip > 0 = travel is left of the nose -> steer
-    --    left (negative input), hence the minus sign.
-    local sign = if slip_signed >= 0.0 then 1.0 else -1.0
-    local eff_st = abs_slip + math.min(rise * tune.st_look, 20.0)
-    local excess = math.max(0.0, eff_st - tune.st_dead)
-    local target_extra = if abs_slip < 6.0 then 0.0
-        else math.clamp(-sign * excess * tune.st_gain, -tune.st_max, tune.st_max)
-    local cur_mag = math.abs(CFG.assist.steer_extra)
-    local tgt_mag = math.abs(target_extra)
-    local rate = if tgt_mag > cur_mag then tune.st_atk else tune.st_rel
-    local diff = target_extra - CFG.assist.steer_extra
-    CFG.assist.steer_extra += math.clamp(diff, -rate * dt, rate * dt)
-    local steer_out = math.clamp(steer_in + CFG.assist.steer_extra, -1.0, 1.0)
-    local steer_active = math.abs(steer_out - steer_in) >= 0.005
-
-    if not (thr_active or steer_active) then
-        CFG.assist.drop_override()
-        CFG.assist.active = false
-        CFG.assist.was_active = false
-        return
-    end
-    if CFG.assist.engaged_veh ~= veh then
-        if CFG.assist.engaged_veh ~= nil then
-            CFG.assist.set_override(CFG.assist.engaged_veh, false)
-        end
-        CFG.assist.set_override(veh, true)
-        CFG.assist.engaged_veh = veh
-    end
-    -- Forward the player's inputs on every drive channel we took over, with
-    -- the assisted throttle/steer values substituted.
-    CFG.assist.set_input(veh, CFG.assist.KEY_STEER, steer_out)
-    CFG.assist.set_input(veh, CFG.assist.KEY_THROTTLE, thr_out)
-    CFG.assist.set_input(veh, CFG.assist.KEY_BRAKE, brake_in)
-    pcall(vise.native.call, "VEHICLE::SET_VEHICLE_HANDBRAKE", "h,b->", veh, hb_in)
-    CFG.assist.active = true
-    if not CFG.assist.was_active or clock >= CFG.assist.log_at then
-        CFG.assist.log_at = clock + 0.75
-        vise.log(string.format("[driftify] DRIFT ASSIST lvl=%d slip=%+.0f spd=%.1f thr=%.2f->%.2f steer=%+.2f->%+.2f",
-            lvl, slip_signed, CFG.assist.speed, thr_in, thr_out, steer_in, steer_out))
-    end
-    CFG.assist.was_active = true
-end
 
 local status_text = "Ready"
 local loaded = false
@@ -2011,11 +1764,11 @@ local DBG: { [string]: any } = {
     -- Slow-tick diagnostics (only logs when one tick takes >= 20 ms).
     -- Per-section timers for the SLOW line: ui = UI.tick (poll + sync),
     -- combo = menu key read, block = block_game_controls, mn = menu-open
-    -- periodic refresh (club / wallet / stats), as = assist.apply,
-    -- bk_sum / bk_save = drift bank total / its save_club() storage write.
+    -- periodic refresh (club / wallet / stats), bk_sum / bk_save = drift
+    -- bank total / its save_club() storage write.
     slow_next = 0.0, t0 = nil, td0 = nil, td1 = nil, tf0 = nil, tf1 = nil,
     ts0 = nil, ts1 = nil, th0 = nil, th1 = nil, tfg0 = nil, tfg1 = nil,
-    tui0 = nil, tui1 = nil, tcmb = 0.0, tblk = 0.0, tmn = 0.0, tas = 0.0,
+    tui0 = nil, tui1 = nil, tcmb = 0.0, tblk = 0.0, tmn = 0.0,
     tbk_sum = 0.0, tbk_save = 0.0, tbk_total = 0.0,
     -- Fine-grained menu timings: topn = UI.toggle_open from the menu-key
     -- handler, tcmb_hit = the key edge fired this tick; p_club / p_trans /
@@ -2163,7 +1916,6 @@ local function save_cfg()
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad, scans = CFG.scans,
         speed_unit = CFG.speed_unit, speedo = CFG.speedo, drift_meter = CFG.drift_meter,
         drive_enabled = CFG.drive_enabled,
-        drift_assist = CFG.drift_assist,
         shift_up_key = CFG.shift_up_key, shift_down_key = CFG.shift_down_key,
         shift_up_pad = CFG.shift_up_pad, shift_down_pad = CFG.shift_down_pad,
     })
@@ -2224,9 +1976,6 @@ local function load_cfg()
     end
     if type(t.drive_enabled) == "boolean" then
         CFG.drive_enabled = t.drive_enabled
-    end
-    if type(t.drift_assist) == "boolean" then
-        CFG.drift_assist = t.drift_assist
     end
     -- Manual gear-shift bindings (keyboard + controller), must stay distinct.
     local up_key_ok = false
@@ -2705,7 +2454,6 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     return {
         drift_item = p.drift_item == true,
         reduce_grip = p.reduce_grip == true,
-        drift_assist = math.clamp(p.drift_assist or 0, 0, MAX_TIER),
         power = math.clamp(p.power_mult, 0.5, 8.0),
         top_speed_pct = math.clamp(p.top_speed_pct, -99.0, 100.0),
         max_flat_vel = math.clamp(s_max_vel * p.max_vel_mult, 1.0, 300.0),
@@ -3200,8 +2948,8 @@ end
 -- ---------------------------------------------------------------------------
 -- The game's own automatic gearbox is kept for ratios, clutch, engine sound
 -- and reverse, but Driftify can take over the shift decisions:
---   mode 0 Stock Auto   : untouched game gearbox (default unless Drift Kit T2+)
---   mode 1 Driftify Auto: our RPM-based shift schedule (default with Drift Kit T2+)
+--   mode 0 Stock Auto   : untouched game gearbox (default)
+--   mode 1 Driftify Auto: our RPM-based shift schedule
 --   mode 2 Manual       : E / Q (keyboard) or D-Pad Up / Down (controller)
 -- Gear changes are forced with the game native
 -- VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR(veh, max, min); with max = min
@@ -3356,13 +3104,6 @@ DRIVE.mode_of = function(mkey: string?): number
     local saved = CFG.drive_modes[mkey]
     if type(saved) == "number" then
         return math.clamp(math.floor(saved), 0, 2)
-    end
-    local t = TIERS[mkey]
-    if t ~= nil and (t.drift_kit or 0) >= 2 then
-        -- A car with Drift Kit Assistances (T2+) gets Driftify Auto for free so
-        -- its shifts (and the drift gear hold) are handled. Take-Off does NOT
-        -- switch the gearbox: the stock auto keeps handling the shorter gears.
-        return 1
     end
     return 0
 end
@@ -3609,14 +3350,6 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     if not DRIVE.is_enabled() then
         return
     end
-    -- Drift Kit T2 (Assistances) bought through the in-game mod shop can turn
-    -- the default mode into Driftify Auto while the car is already being driven.
-    if DRIVE.mode == 0 and DRIVE.mkey ~= nil and CFG.drive_modes[DRIVE.mkey] == nil then
-        local t = TIERS[DRIVE.mkey]
-        if t ~= nil and (t.drift_kit or 0) >= 2 then
-            DRIVE.attach(veh, vkey, DRIVE.mkey)
-        end
-    end
     local mode = DRIVE.mode
     if mode == 0 or not DRIVE.core_ok then
         return
@@ -3683,23 +3416,6 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         -- revs fall (with a predicted-RPM guard so a downshift cannot over-rev).
         local up_rpm = DRIVE.up_rpm_of(mkey)
         local down_rpm = DRIVE.down_rpm_of(mkey)
-        -- Drift Kit gear hold (T2/T3 Assistances): while the car is sliding,
-        -- keep the current gear and only upshift near redline so the gearbox
-        -- never upshifts mid-drift and bogs the car. It also downshifts earlier
-        -- (at 3800 rpm instead of the normal 2600) to pull the car back into
-        -- torque when a drift slows down, and the hold survives 0.9 s of
-        -- straight transition so linked slides don't upshift in between.
-        local kit = CFG.assist.level()
-        if kit > 0 and clock <= CFG.assist.drift_until then
-            local tune = CFG.assist.TUNE[kit]
-            local drift_up = math.min(DRIVE.limit_rpm - 350.0, up_rpm + (if tune ~= nil then tune.gear_add else 500.0))
-            if drift_up > up_rpm then
-                up_rpm = drift_up
-            end
-            if down_rpm < 3800.0 then
-                down_rpm = 3800.0
-            end
-        end
         if rpm > 0 and clock - DRIVE.last_shift >= cooldown then
             if want < top and (rpm >= up_rpm or rpm_plateau) then
                 want += 1
@@ -4251,10 +3967,8 @@ end
 -- CHandlingData write, so those values no longer affect other cars of the model.
 -- With sticky OFF the car is restored to stock on exit.
 local function leave_vehicle(reason: string)
-    -- Hand the gearbox and any assist control-input override back before this
-    -- car is left.
+    -- Hand the gearbox back before this car is left.
     DRIVE.detach(LAST_VEH)
-    CFG.assist.reset()
     if RUN.combo_dist > 0.0 or RUN.combo > 0.0 then
         bank_combo()
     end
@@ -4713,12 +4427,6 @@ local function buy_tier(u: Upgrade)
     CUR_TIERS = eff
     local okn, total, mism = apply_for_current(veh, mh, vkey, string.format("TIER %s=%d", u.id, next_lvl))
     current_model_hex = mh
-    -- Buying Drift Kit T2 (Assistances) on a car with no explicit transmission
-    -- mode switches it to Driftify Auto so its shifts are handled by the custom
-    -- drivetrain. Take-Off leaves the gearbox alone (stock auto).
-    if u.id == "drift_kit" and next_lvl >= 2 and CFG.drive_modes[key] == nil and DRIVE.vkey == vkey then
-        DRIVE.attach(veh, vkey, key)
-    end
     sync_ui_from_tiers()
     CFG.sync_trans_ui()
     refresh_price_ui()
@@ -5297,20 +5005,11 @@ local function make_drift_rows(): { any }
             set_status(string.format("Front Grip %.2f: %d failed", val, #mism))
         end
     end)
-    local assist_row = UI.toggle("Drift assist", CFG.drift_assist, function(on: boolean)
-        CFG.drift_assist = on
-        save_cfg()
-        if not on then
-            CFG.assist.reset()
-        end
-        set_status("Drift assist " .. (if on then "ON" else "OFF"))
-    end, { id = "drift_assist", desc = "Throttle, counter-steer, gear hold." })
     CFG.ui_front_unlock = unlock_row
     CFG.ui_front_slider = slider_row
-    CFG.ui_drift_assist = assist_row
-    CFG.drift_settings_menu = UI.menu("Drift Settings", { unlock_row, slider_row, assist_row })
+    CFG.drift_settings_menu = UI.menu("Drift Settings", { unlock_row, slider_row })
     table.insert(rows, UI.submenu("Drift Settings", CFG.drift_settings_menu, {
-        id = "drift_settings", desc = "Front Grip + assist.",
+        id = "drift_settings", desc = "Front Grip.",
     }))
     table.insert(rows, UI.submenu("Options", CFG.options_menu, {
         id = "options", desc = "Reset, keys, toggles.",
@@ -5561,7 +5260,6 @@ end
 if vise.on_unload ~= nil then
     pcall(vise.on_unload, function()
         pcall(DRIVE.detach, nil)
-        pcall(CFG.assist.reset)
         if game_control_off then
             game_control_off = false
             pcall(vise.native.call, "PLAYER::SET_PLAYER_CONTROL", "i32,i32,i32->", 0, 1, 0)
@@ -5657,8 +5355,8 @@ vise.on_tick(function(dt: number)
     DBG.t0 = CFG.now_ms()
     DBG.td0, DBG.td1, DBG.tf0, DBG.tf1, DBG.ts0, DBG.ts1 = DBG.t0, DBG.t0, DBG.t0, DBG.t0, DBG.t0, DBG.t0
     DBG.tbk_sum, DBG.tbk_save, DBG.tbk_total = 0.0, 0.0, 0.0
-    DBG.tcmb, DBG.tblk, DBG.tmn, DBG.tas = 0.0, 0.0, 0.0, 0.0
-    DBG.tmn0, DBG.tcmb0, DBG.tblk0, DBG.tas0 = nil, nil, nil, nil
+    DBG.tcmb, DBG.tblk, DBG.tmn = 0.0, 0.0, 0.0
+    DBG.tmn0, DBG.tcmb0, DBG.tblk0 = nil, nil, nil
     DBG.topn, DBG.p_club, DBG.p_trans, DBG.p_stats = 0.0, 0.0, 0.0, 0.0
     DBG.tcmb_hit = nil
     if arm_id ~= nil and clock > arm_until then
@@ -6114,19 +5812,13 @@ vise.on_tick(function(dt: number)
             DRIVE.kero_refresh()
         end
 
-        -- Custom drivetrain + Drift Kit assists: only while actually driving
-        -- (the F5 page blocks input).
+        -- Custom drivetrain: only while actually driving (the F5 page blocks input).
         if not is_open then
             if CFG.cur_mkey ~= nil then
                 DBG.td0 = CFG.now_ms()
                 DRIVE.update(veh, vk, CFG.cur_mkey)
                 DBG.td1 = CFG.now_ms()
             end
-            DBG.tas0 = CFG.now_ms()
-            CFG.assist.apply(veh, dt)
-            DBG.tas = (CFG.now_ms() or 0.0) - (DBG.tas0 or 0.0)
-        else
-            CFG.assist.release()
         end
 
         -- Final-drive invariant watcher (Take-Off + Top Speed): the stored
@@ -6146,8 +5838,6 @@ vise.on_tick(function(dt: number)
             RUN.sample = 0.0
             local drifting = false
             local in_slip = false
-            local a_ok = false
-            local a_signed, a_abs, a_speed = 0.0, 0.0, 0.0
             local ok_v, vx, vy = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
             if ok_v and type(vx) == "number" and type(vy) == "number" then
                 local hspd = math.sqrt(vx * vx + vy * vy)
@@ -6164,10 +5854,6 @@ vise.on_tick(function(dt: number)
                             cosang = -1.0
                         end
                         local slip = math.acos(cosang) * 57.2957795
-                        -- Signed slip (cross = forward x velocity): positive means
-                        -- the nose points to the right of the direction of travel.
-                        local cross = fx * vy - fy * vx
-                        local signed = if cross >= 0.0 then slip else -slip
                         if slip >= DRIFT_MIN_SLIP and slip <= DRIFT_MAX_SLIP then
                             in_slip = true
                             RUN.cur_slip = slip
@@ -6192,15 +5878,10 @@ vise.on_tick(function(dt: number)
                                 end
                             end
                         end
-                        if slip <= CFG.assist.MAX_SLIP then
-                            a_ok = true
-                            a_signed, a_abs, a_speed = signed, slip, hspd
-                        end
                     end
                 end
                 end
             end
-            CFG.assist.sample(a_ok, a_signed, a_abs, a_speed, step)
             if not in_slip then
                 RUN.slip_hold = 0.0
             end
@@ -6216,7 +5897,6 @@ vise.on_tick(function(dt: number)
             DBG.ts1 = CFG.now_ms()
         end
     else
-        CFG.assist.reset()
         if CUR_VKEY ~= nil then
             leave_vehicle("REVERT")
         end
@@ -6442,15 +6122,14 @@ vise.on_tick(function(dt: number)
             -- Expanded breakdown: sample includes its bank; ui = UI.tick
             -- (poll = d2d_poll + update, sync = d2d_sync model build + emit),
             -- combo = menu key read, block = block_game_controls, menusync =
-            -- menu-open periodic club / wallet / stats refresh, assist =
-            -- CFG.assist.apply, other = the remainder (vehicle lookup, shop
-            -- watcher, drift HUD text, etc.).
+            -- menu-open periodic club / wallet / stats refresh, other = the
+            -- remainder (vehicle lookup, shop watcher, drift HUD text, etc.).
             vise.log(string.format(
-                "[driftify] SLOW tick=%.1fms drive=%.1f sample=%.1f(bank=%.1f save=%.1f) hud=%.1f ui=%.1f(poll=%.1f sync=%.1f) combo=%.1f open=%.1f block=%.1f menusync=%.1f assist=%.1f other=%.1f menu=%s",
+                "[driftify] SLOW tick=%.1fms drive=%.1f sample=%.1f(bank=%.1f save=%.1f) hud=%.1f ui=%.1f(poll=%.1f sync=%.1f) combo=%.1f open=%.1f block=%.1f menusync=%.1f other=%.1f menu=%s",
                 total, dd, ds, DBG.tbk_sum or 0.0, DBG.tbk_save or 0.0, dh,
                 (DBG.tui1 or 0.0) - (DBG.tui0 or 0.0), UI._ms_poll or 0.0, UI._ms_sync or 0.0,
-                DBG.tcmb, DBG.topn or 0.0, DBG.tblk, DBG.tmn, DBG.tas,
-                total - dd - ds - dh - ((DBG.tui1 or 0.0) - (DBG.tui0 or 0.0)) - DBG.tcmb - (DBG.topn or 0.0) - DBG.tblk - DBG.tmn - DBG.tas,
+                DBG.tcmb, DBG.topn or 0.0, DBG.tblk, DBG.tmn,
+                total - dd - ds - dh - ((DBG.tui1 or 0.0) - (DBG.tui0 or 0.0)) - DBG.tcmb - (DBG.topn or 0.0) - DBG.tblk - DBG.tmn,
                 if is_open then "open" else "closed"))
         end
     end
