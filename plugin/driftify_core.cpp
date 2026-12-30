@@ -230,6 +230,7 @@ struct State {
 
     std::mutex mu;
     std::unordered_map<uintptr_t, uintptr_t> clones;
+    std::unordered_map<uintptr_t, std::pair<uint32_t, uintptr_t>> brake_blocks; // veh_ptr -> (ecs id, brake/steer block)
     std::unordered_map<uintptr_t, float> fd_watch; // per-vehicle desired physical final drive
     uint32_t clones_made = 0;
 
@@ -469,6 +470,16 @@ uintptr_t find_brake_steer_block(uintptr_t veh_ptr) noexcept
     uint32_t entity_id = 0u;
     if (!read_val(veh_ptr + kEcsHandleOffset, entity_id))
         return 0u;
+    // The brake/steer block is stable for a vehicle instance. Cache it so a
+    // batched get_many/set_many over many brake-block fields (and repeated
+    // stats refreshes) does the hash-table walk once instead of per field.
+    // Key by (veh_ptr, ecs entity id) so a reused vehicle address misses.
+    {
+        std::lock_guard<std::mutex> guard(g_state.mu);
+        const auto it = g_state.brake_blocks.find(veh_ptr);
+        if (it != g_state.brake_blocks.end() && it->second.first == entity_id)
+            return it->second.second;
+    }
     EntityCompCall call{g_state.handling_map, entity_id, 0u};
     if (!guarded_entity_comp(&call)) {
         note_fault("handling_map");
@@ -521,6 +532,10 @@ uintptr_t find_brake_steer_block(uintptr_t veh_ptr) noexcept
                 block < kMinValidPtr || !read_val(block, vtable) ||
                 vtable != g_state.brake_vtable_addr) {
                 return 0u;
+            }
+            {
+                std::lock_guard<std::mutex> guard(g_state.mu);
+                g_state.brake_blocks[veh_ptr] = std::make_pair(entity_id, block);
             }
             return block;
         }

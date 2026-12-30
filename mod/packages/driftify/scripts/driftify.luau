@@ -5553,9 +5553,17 @@ page = UI.page({
         CFG.sync_trans_ui()
         pf.trans = (CFG.now_ms() or 0.0) - (t or 0.0)
         t = CFG.now_ms()
+        -- The Stats tab is the only place these rows are shown. Filling them
+        -- on every menu open forced a slow handling-field read even when the
+        -- player just wanted the Drift/Handling/Prices tabs. Refresh lazily
+        -- when the Stats tab is actually visible (and immediately on switch).
         if veh ~= nil then
-            refresh_stats(veh)
-            stats_seen_key = veh_key(veh)
+            if page.tab == nil or page.tab == 3 then
+                refresh_stats(veh)
+                stats_seen_key = veh_key(veh)
+            else
+                stats_seen_key = nil
+            end
         else
             clear_stats()
             stats_seen_key = nil
@@ -5797,14 +5805,25 @@ vise.on_tick(function(dt: number)
     if veh ~= nil then
         local vk = veh_key(veh)
         if is_open then
-            stats_elapsed += dt
-            if stats_seen_key ~= vk or stats_elapsed >= 1.5 then
+            -- Stats are visible only on the Stats tab: skip the handling-field
+            -- refresh everywhere else (and refresh at once when switching to
+            -- Stats or when the current car changes). While the menu is open
+            -- the player controls are locked, so the values do not change on
+            -- their own; a slow 5 s safety refresh covers external scripts.
+            local stats_visible = page.tab == nil or page.tab == 3
+            if stats_visible then
+                stats_elapsed += dt
+                if stats_seen_key ~= vk or stats_elapsed >= 5.0 then
+                    stats_elapsed = 0.0
+                    stats_seen_key = vk
+                    DBG.tmn0 = CFG.now_ms()
+                    refresh_stats(veh)
+                    DBG.p_stats = (CFG.now_ms() or 0.0) - (DBG.tmn0 or 0.0)
+                    DBG.tmn = DBG.tmn + DBG.p_stats
+                end
+            else
                 stats_elapsed = 0.0
-                stats_seen_key = vk
-                DBG.tmn0 = CFG.now_ms()
-                refresh_stats(veh)
-                DBG.p_stats = (CFG.now_ms() or 0.0) - (DBG.tmn0 or 0.0)
-                DBG.tmn = DBG.tmn + DBG.p_stats
+                stats_seen_key = nil
             end
         end
 
@@ -5930,8 +5949,11 @@ vise.on_tick(function(dt: number)
                 CFG.sync_front_grip_ui()
                 CFG.sync_drivetrain_ui()
                 CFG.sync_trans_ui()
-                if mh ~= nil then
+                if mh ~= nil and (page.tab == nil or page.tab == 3) then
                     refresh_stats(veh)
+                    stats_seen_key = vk
+                else
+                    stats_seen_key = nil
                 end
             end
         else

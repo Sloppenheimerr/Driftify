@@ -12,6 +12,23 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-30 — Performance: lazy Stats refresh + cached brake/steer block lookup
+
+### Changed
+- **Menu Stats refresh only when the Stats tab is visible:** opening the F5
+  menu on Drift / Handling / Stats / Club / Prices no longer runs the slow
+  handling-field read (previously ~200 ms on every open and every 1.5 s while
+  the menu stayed open). Stats refresh immediately when switching to the Stats
+  tab or when the current car changes, after menu actions that change the car,
+  and on a 5 s safety tick only while the Stats tab is shown.
+- **Plugin caches the brake/steer block per vehicle instance** (keyed by
+  vehicle pointer + ECS entity id) instead of re-walking the handling map for
+  every brake-block field. Batched `get_many` / `set_many` calls (stock
+  capture, profile apply, Stats refresh) now resolve the block once per
+  vehicle instead of once per field.
+
+---
+
 ## 2026-12-30 — Reverse Only: purchasable Transmission toggle + delay slider
 
 ### Added
