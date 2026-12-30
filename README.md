@@ -163,6 +163,13 @@ node tools\gen_modshop_manifest.js
 if auto-detection does not find your toolchain. The offline tests are local
 tooling (not shipped in this repository).
 
+Keep `scripts\driftify.luau` under **262,144 bytes** (VISE's default
+`max_source_bytes`): a larger package entry file is skipped at load with only a
+`Luau package not loaded ... over the 262144-byte source limit` warning, so the
+menu, HUD cards and startup notices all disappear. `tools\build_unstable.ps1`
+fails the build above that limit, and `.gitattributes` keeps the script LF on
+checkout so Windows CRLF conversion cannot push it over.
+
 ### Unstable build (GitHub)
 
 Every push to `main` (or a manual run of the **Unstable build** workflow) builds

@@ -1,0 +1,2 @@
+# VISE enforces a byte limit on package scripts; keep Luau files LF on every checkout.
+*.luau text eol=lf

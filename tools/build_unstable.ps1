@@ -27,6 +27,16 @@ if (-not $SkipPluginBuild) {
 }
 
 $pkgSrc = Join-Path $repoRoot 'mod\packages\driftify'
+$scriptPath = Join-Path $pkgSrc 'scripts\driftify.luau'
+# VISE's default Luau package source limit is 256 KiB; a larger entry file is
+# skipped at load ("over the 262144-byte source limit") and the whole mod
+# silently disappears. Fail the build instead of shipping a zip that cannot
+# load on a default VISE install.
+$sourceLimitBytes = 262144
+$scriptBytes = (Get-Item $scriptPath).Length
+if ($scriptBytes -gt $sourceLimitBytes) {
+    throw "driftify.luau is $scriptBytes bytes, over VISE's default $sourceLimitBytes-byte package source limit; trim it or move code into modules"
+}
 $asi = Join-Path $pkgSrc 'plugins\driftify-core.asi'
 if (-not (Test-Path $asi)) {
     throw "built plugin missing: $asi (run plugin\build.ps1 first)"

@@ -26,11 +26,6 @@
 
 -- @@D2D_UI_BEGIN@@
 -- Direct2D side-menu + input layer ------------------------------------------
--- The F5 menu is drawn by driftify-core.asi with Direct2D + DirectWrite as a
--- click-through side panel over the game window. This layer keeps the small
--- widget API driftify.luau already uses (page / menu / rows / keyboard) and
--- handles the menu navigation itself; each tick the current screen is sent to
--- the plugin as a view-model on the "driftify:ui" host event.
 local UI: any = {}
 UI.input = {}
 
@@ -1043,9 +1038,7 @@ end -- do (Direct2D menu layer scope)
 -- @@D2D_UI_END@@
 
 
--- ---------------------------------------------------------------------------
 -- Constants & pre-hashed handling fields
--- ---------------------------------------------------------------------------
 
 local DRIFT_ITEM = 0x94983855     -- P|94983855|Drift Setup (Race Prep)
 local RACE_PREP_SLOT = 0x8A4A3454 -- S|8A4A3454|Performance|Race Prep
@@ -1066,13 +1059,6 @@ local CONFIRM_SECONDS = 6.0
 -- Handling fields driven by upgrades (stock values are captured per specific
 -- car on first visit so reset/stock restores that exact car's original values).
 -- NOTE: fGravity is never written; it is read-only in Car stats.
--- Per-axle tyre grip coefficients in the brake/steer handling block (read by
--- the wheel force update; multiplying them scales the tyre force limit in all
--- directions). These are the real overall-grip levers (unlike fTractionBias,
--- which only shifts grip between the front and rear axles).
--- Overall grip: the peak tyre-force limit is wheel load x the per-axle
--- friction multipliers (+0x13C front / +0x150 rear), capped by the per-axle
--- grip coefficients (+0x140/+0x144/+0x148 front, +0x154/+0x158/+0x15C rear).
 local GRIP_SETS = {
     friction = { "fTyreFrictionFront", "fTyreFrictionRear" },
     caps = {
@@ -1153,34 +1139,8 @@ local STATS_FIELDS: { { string } } = {
     { "fLowSpeedTractionLossMult", "Low-speed trac" },
 }
 
--- ---------------------------------------------------------------------------
 -- Profile & upgrade catalog
--- ---------------------------------------------------------------------------
 
--- Profile sent to the car:
---   drift_item / reduce_grip  booleans
---   power                     absolute engine power multiplier (1.0 = stock)
---   top_speed_pct             fTopSpeedModifierPct (-99..100; 0 = stock)
---   max_flat_vel             fInitialDriveMaxFlatVel (stock unless tiered)
---   low_speed_traction        fLowSpeedTractionLossMult: 0 = no low-speed traction
---                             loss (full launch grip); higher = more wheelspin.
---                             Tire & Traction scales the stock value toward 0.
---   tyre_grip_*               fTyreGripFront/Rear{Peak,Slide,Curve} in the
---                             brake/steer block: per-axle tyre load multipliers
---                             (stock FR36: 0.38 / 0.30 / 0.30). High-Speed
---                             Traction multiplies friction + all six caps by
---                             1.40 / 1.5625 / 1.75; Low-Speed Traction scales
---                             low_speed_traction by 0.50 / 0.20 / 0.00.
---   drive_bias                fDriveBiasFront 0..1 (front axle share): the
---                             Drivetrain submenu (one-time unlock, then per
---                             car) sets RWD 0.0 / AWD 0.5 / FWD 1.0
---   final_drive               fFinalDriveRatio (gearbox transmission +0x78):
---                             scaled up = more wheel torque / faster take-off
---                             (Take-Off Acceleration upgrade)
---   (fSteeringLock and fHandBrakeForce are not offered or written.)
---
--- Stage keys ending in "_mult" are relative multipliers on the car's captured
--- stock value; all other keys are absolute overrides. "power_mult" multiplies.
 type Stage = { [string]: any }
 
 type Upgrade = {
@@ -1326,9 +1286,7 @@ table.insert(PRICE_ENTRIES, { id = "drivetrain_swap", label = "Drivetrain Swap",
 PRICE_DEFAULTS.reverse_only = 5000
 table.insert(PRICE_ENTRIES, { id = "reverse_only", label = "Reverse Only", list_name = "drift" })
 
--- ---------------------------------------------------------------------------
 -- State
--- ---------------------------------------------------------------------------
 
 -- Rebindable Driftify menu shortcut (keyboard + controller). Defaults match
 -- the previous shortcut: F5, and LB + D-Pad Right on a pad.
@@ -1414,12 +1372,6 @@ CFG.now_ms = function(): number?
 end
 UI._now = CFG.now_ms -- menu-layer timing (UI.tick) for the SLOW-tick diagnostic
 
--- Overlay backend fix for ui_kit: the slow per-glyph game-sprite backend is
--- avoided, but ui_kit's built-in overlay Draw.text uses the old fixed-size
--- vise.ui.draw_text (no size/weight/alignment), which garbles menus. Wrap
--- Draw.text in overlay mode to queue sized text commands and register a
--- load-time HUD callback that draws them with vise.ui.draw_text_px. Falls back
--- to the default game-sprite backend when the overlay API is unavailable.
 CFG.setup_overlay_ui = function()
     local okd, draw = pcall(require, "ui_kit_draw")
     if not (okd and type(draw) == "table" and type(draw.use) == "function"
@@ -1468,10 +1420,6 @@ CFG.setup_overlay_ui = function()
         end
         return w, h
     end
-    -- ui_kit's overlay path draws atlas shapes as plain rects; shapes with no
-    -- explicit colour (the full-screen page/alert backdrop) came out white.
-    -- In overlay mode replace the backdrop with a dark tinted rect (queued in
-    -- order with the other rects) and skip soft shadows (they would be boxes).
     local orig_backdrop = draw.backdrop
     local function patched_backdrop(x: number, y: number, w: number, h: number, name: any)
         if draw.backend() ~= "overlay" then
@@ -1547,12 +1495,6 @@ local function front_grip_of(car_key: string?): number
     return GRIP_SETS.front_min
 end
 
--- In-game mod shop entries (packages\driftify\modshop\driftify.modshop.json, VISE ModShop
--- engine): each upgrade owns one shop slot; its three tiers are three shop
--- items. Item hashes are synthesized by the engine as joaat("<id>:<grade>")
--- where id = "driftify_<upgrade id>" and grade = "t1"/"t2"/"t3".
--- Buying an item in the shop installs it in that slot on that vehicle only;
--- the tick below reads the slots back from the car the player is in.
 local TIER_ROMAN: { string } = { "I", "II", "III" }
 local SHOP_TAB_HASH = vise.joaat("driftify_shop")
 local SHOP_SLOT: { [string]: number } = {}
@@ -1599,10 +1541,6 @@ local CUR_VKEY: string? = nil
 local CUR_MH: string? = nil
 local CUR_TIERS: { [string]: number } = {}
 local LAST_VEH: any = nil
--- Shop purchases committed per car. The in-game mod shop applies a hovered
--- item to the vehicle to preview it (and removes it again when the selection
--- changes), so the live slot alone is not proof of a purchase. A live shop
--- tier is only committed when the player's wallet dropped since the last poll.
 local SHOP_COMMITTED: { [string]: { [string]: number } } = {}
 local SHOP_WALLET_LAST = -1
 local SHOP_WALLET_DROP_UNTIL = 0.0
@@ -1612,11 +1550,6 @@ local SHOP_PENDING_STABLE = 0
 local APPLIED_TIERS: { [string]: { [string]: number } } = {}
 -- Specific cars whose Drift Setup item was fitted by Driftify (removed on leave).
 local DRIFT_ADDED: { [string]: boolean } = {}
--- Final-drive watcher: the game re-derives the gearbox's final drive ratio
--- (transmission +0x78) at gearbox (re)init (e.g. after our max-speed writes
--- settle), which would undo Take-Off Acceleration. FD.mult holds the tier's
--- multiplier for the current car; when the live value drifts away from
--- FD.target the tick re-applies current x FD.mult.
 local FD = { mult = {} :: { [string]: number }, target = {} :: { [string]: number },
              base = {} :: { [string]: number }, watch = 0.0 }
 
@@ -1674,12 +1607,6 @@ local RUN = {
     ANGLE_FULL = 60.0, ANGLE_BONUS_MAX = 2.0,
 }
 local club_elapsed = 0.0
--- Drift scoring: there is no real speed limit (slow drifting counts). Points
--- come from the distance slid; the longer the continuous slide, the bigger the
--- distance multiplier (+0.5x every 15 m, capped at x5 = 120 m), and the deeper
--- the slip angle the bigger the angle bonus (x1.0 at 20 deg up to x2.0 at 60+).
--- A drift only starts after holding at least 20 deg for 0.15 s, and once the
--- angle drops below that the combo has only a short 0.6 s grace to recover.
 local DRIFT_MIN_SPEED = 1.2    -- m/s (~4 km/h): slow donut/circle slides keep counting
 local DRIFT_MIN_SLIP = 20.0    -- degrees between heading and velocity: deeper angle to start and hold
 local DRIFT_MAX_SLIP = 172.0   -- allow deep donut/spin angles (only straight reversing ~180 is excluded)
@@ -1732,15 +1659,6 @@ local wallet_elapsed = 0.0
 local game_control_off = false
 
 -- Gameplay actions the game must ignore on every tick while the F5 menu is
--- open (SET_PLAYER_CONTROL(0,0,0) is also called, which already covers normal
--- movement/driving). These are the ones that leak through it and matter for
--- menu use: firing / aiming (on foot and drive-by in a car), melee, weapon
--- wheel/selection (LB/RB tab over in the menu but the controller preset maps
--- them to Q/Tab, which the game also reads as next/previous weapon and pulls
--- out or fires a gun), enter/exit, phone and context interactions, plus the
--- movement / vehicle inputs the menu keys (Tab, Q, E, F, Space, arrows) hit.
--- Menu-navigation families (INPUT_GAME_MENU_* / INPUT_FRONTEND_*) are left
--- alone because the menu reads them through PAD::IS_CONTROL_PRESSED.
 local MENU_BLOCK_NAMES: { string } = {
     "INPUT_ATTACK", "INPUT_ATTACK2", "INPUT_AIM",
     "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY", "INPUT_MELEE_ATTACK_ALTERNATE", "INPUT_MELEE_BLOCK",
@@ -1783,11 +1701,6 @@ local DBG: { [string]: any } = {
     scan_label = nil,
     diff_rows = {},
     diff_i = 0,
-    -- Slow-tick diagnostics (only logs when one tick takes >= 20 ms).
-    -- Per-section timers for the SLOW line: ui = UI.tick (poll + sync),
-    -- combo = menu key read, block = block_game_controls, mn = menu-open
-    -- periodic refresh (club / wallet / stats), bk_sum / bk_save = drift
-    -- bank total / its save_club() storage write.
     slow_next = 0.0, t0 = nil, td0 = nil, td1 = nil, tf0 = nil, tf1 = nil,
     ts0 = nil, ts1 = nil, th0 = nil, th1 = nil, tfg0 = nil, tfg1 = nil,
     tui0 = nil, tui1 = nil, tcmb = 0.0, tblk = 0.0, tmn = 0.0,
@@ -1812,9 +1725,7 @@ local list_stats: any = nil
 local list_club: any = nil
 local list_prices: any = nil
 
--- ---------------------------------------------------------------------------
 -- Small helpers
--- ---------------------------------------------------------------------------
 
 local function money(n: number): string
     local neg = n < 0
@@ -1834,11 +1745,6 @@ local function fmt_opt(v: number?, spec: string?): string
     return string.format(spec or "%.3f", v)
 end
 
--- In-menu notices are logged in full (and the short status row shows the
--- result). Driftify never posts a game HUD message: neither the "toast" notice
--- nor the HUD hint box (VISE::_SHOW_HINT) -- both are game UI that can hold
--- the player's input while shown. On-screen feedback while driving is drawn
--- as a Direct2D card by driftify-core.asi (the drift meter).
 local function popup(title: string, body: string)
     vise.log("[driftify] POPUP " .. title .. ": " .. body)
 end
@@ -1926,9 +1832,7 @@ local function confirm_arm(id: string, prompt: string): boolean
     return false
 end
 
--- ---------------------------------------------------------------------------
 -- Storage
--- ---------------------------------------------------------------------------
 
 local function save_cfg()
     pcall(vise.storage.set, CFG_KEY, {
@@ -2317,9 +2221,7 @@ local function load_stock()
     end
 end
 
--- ---------------------------------------------------------------------------
 -- Pricing
--- ---------------------------------------------------------------------------
 
 local function base_cost_of(id: string): number
     local v = PRICES[id]
@@ -2460,10 +2362,6 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         end
     end
 
-    -- Front Grip slider (Drift Settings, once unlocked): fTractionBias above
-    -- 0.50 shifts grip to the front axle and takes it off the rear. The value
-    -- is per car (front_grip_of(car_key)), so no other car inherits it. Ignored
-    -- while locked, on a stock reset, or at the stock 0.50 position.
     local traction_bias = s_traction_bias
     if not no_options and CFG.front_grip_unlocked then
         local fb = front_grip_of(car_key)
@@ -2472,11 +2370,6 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         end
     end
 
-    -- Drivetrain submenu layout (once unlocked): per-car absolute front share
-    -- (RWD 0.0 / AWD 0.5 / FWD 1.0). Ignored on a stock reset (no_options).
-    -- High-Speed Traction multiplies the per-axle tyre friction multipliers and
-    -- all six grip caps by grip_mult (real overall grip); Low-Speed Traction
-    -- scales fLowSpeedTractionLossMult toward 0.
     local drive_bias = s_bias * p.bias_mult
     if not no_options and CFG.drivetrain_unlocked and car_key ~= nil then
         local dl = CFG.drive_layouts[car_key]
@@ -2529,9 +2422,7 @@ local function summary_of(profile: { [string]: any }): string
     )
 end
 
--- ---------------------------------------------------------------------------
 -- Game natives (called inside vise.on_tick / UI callbacks pumped by it)
--- ---------------------------------------------------------------------------
 
 local function get_current_vehicle(): any?
     if not vise.native.available() then
@@ -2651,16 +2542,7 @@ CFG.wallet_cached = function(): number
     return wallet_balance()
 end
 
--- ---------------------------------------------------------------------------
 -- Driftify core bridge (packages/driftify/plugins/driftify-core.asi)
--- ---------------------------------------------------------------------------
--- Stock VISE has no writable handling-block / gearbox / gear telemetry fields.
--- The packaged driftify-core.asi plugin does those guarded memory operations
--- and answers synchronous RPC events emitted on the script tick:
---   request  "driftify:rpc"     { id, op, h = handle hex, f, v, o, g }
---   response "driftify:rpc_res" { id, ok, v, r, a, b, g, c }
--- VISE delivers native plugin events synchronously on the script tick thread,
--- so the response is already dispatched when events.emit returns.
 local CORE = {
     seq = 0,
     pending = {} :: { [number]: any },
@@ -2979,23 +2861,7 @@ local function compute_tiers(veh: any, mh: string): ({ [string]: number }, boole
     return out, shop_any, menu_any
 end
 
--- ---------------------------------------------------------------------------
 -- Custom drivetrain (transmission controller)
--- ---------------------------------------------------------------------------
--- The game's own automatic gearbox is kept for ratios, clutch, engine sound
--- and reverse, but Driftify can take over the shift decisions:
---   mode 0 Stock Auto   : untouched game gearbox (default)
---   mode 1 Driftify Auto: our RPM-based shift schedule
---   mode 2 Manual       : E / Q (keyboard) or D-Pad Up / Down (controller)
--- Gear changes are forced with the game native
--- VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR(veh, max, min); with max = min
--- the gearbox stays in that gear (the native clamps current + next gear right
--- away), while the game keeps running the clutch/ratio/engine simulation.
--- Telemetry (current gear, gear count, ratio table) comes from the packaged
--- driftify-core plugin RPC (RPC ops gear / ratio); engine RPM comes from the
--- game native VEHICLE::GET_VEHICLE_ENVEFF_SCALE.
--- Everything is kept on the single DRIVE table (methods as fields) so the
--- script stays well under Luau's 200 top-level local registers.
 local DRIVE: { [string]: any } = {
     vkey = nil, -- current vehicle handle the controller is attached to
     mkey = nil, -- specific-car key (model + plate)
@@ -3083,12 +2949,6 @@ DRIVE.reverse_held = function(): boolean
     return false
 end
 
--- Reverse kick (driftify-core "rev" RPC): the gear-range native only clamps
--- the gear indices; the transmission still blends its effective ratio over
--- time and picks forward/reverse from its forward ratio index. While engaged,
--- pin the forward ratio index to reverse and the blend to the reverse ratio
--- every tick so reverse torque applies immediately; on release restore the
--- saved forward index and reset the blend so forward driving resumes at once.
 DRIVE.reverse_kick = function(veh: any, engage: boolean): boolean
     local h = handle_hex(veh)
     if h == nil then
@@ -3660,11 +3520,6 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         return
     end
 
-    -- Keep the chosen gear held: re-assert the game's gear range when the game
-    -- has moved the current gear away from the held one, the range was never
-    -- set for this gear, or every 5 s as a safety net (the old unconditional
-    -- 1 s re-assert called VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR every
-    -- second and was a measurable hitch source).
     if cur ~= DRIVE.gear or DRIVE.last_max ~= DRIVE.gear or DRIVE.last_min ~= DRIVE.gear
         or clock >= DRIVE.reassert_at then
         DRIVE.set_range(veh, DRIVE.gear, DRIVE.gear)
@@ -3993,11 +3848,6 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     plan("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
     plan("fBrakeForce", p.brake_force, 0.0, 100.0)
     plan("fDeformationScale", p.deform_scale, 0.0, 10.0)
-    -- The gearbox field is the physical final drive (stock x Take-Off) divided
-    -- by the game's top-speed factor (C10+0x8C). Read the factor now, after
-    -- sync_top_speed_pct: right after a pct change it still holds the previous
-    -- factor, and the physics tick (FUN_1424e5910) re-divides the ratio by the
-    -- new/old factor itself. The watcher below keeps the product invariant.
     local fd_field = p.final_drive
     if type(fd_field) == "number" then
         local m_live = live_get("fMaxSpeedScale")
@@ -4193,9 +4043,7 @@ local function leave_vehicle(reason: string)
     LAST_VEH = nil
 end
 
--- ---------------------------------------------------------------------------
 -- Charging (wallet check happens before the deduction)
--- ---------------------------------------------------------------------------
 
 local function charge(id: string, label: string, stage: number): boolean
     local c = stage_cost(id, stage)
@@ -4240,9 +4088,7 @@ local function charge(id: string, label: string, stage: number): boolean
     return true
 end
 
--- ---------------------------------------------------------------------------
 -- Car stats readout
--- ---------------------------------------------------------------------------
 
 local function set_stat_row(id: string, text: string)
     if list_stats == nil then
@@ -4336,9 +4182,7 @@ local function refresh_stats(veh: any)
     end
 end
 
--- ---------------------------------------------------------------------------
 -- UI sync
--- ---------------------------------------------------------------------------
 
 local function list_by_name(name: string): any
     if name == "drift" then
@@ -4466,10 +4310,6 @@ local function sync_club_ui()
     if r_earn ~= nil then r_earn.text = money(CLUB.earned) end
 end
 
--- Mirror the Front Grip unlock/slider state onto the live submenu rows
--- (hidden flags, unlock badge, slider value) so buying the unlock immediately
--- shows the slider instead of the "Unlock Front Grip" row. Kept on CFG so it
--- adds no new top-level local (the script is close to Luau's 200-register cap).
 CFG.sync_front_grip_ui = function()
     local fp = base_cost_of("front_grip")
     local badge = if fp > 0 then money(fp) else "Free"
@@ -4596,9 +4436,7 @@ local function refresh_price_ui()
     CFG.sync_reverse_ui()
 end
 
--- ---------------------------------------------------------------------------
 -- Actions
--- ---------------------------------------------------------------------------
 
 local function buy_tier(u: Upgrade)
     local veh = get_current_vehicle()
@@ -4747,9 +4585,7 @@ local function set_all_prices_free()
     popup("Driftify", "All prices set to $0 (free).")
 end
 
--- ---------------------------------------------------------------------------
 -- Tabs
--- ---------------------------------------------------------------------------
 
 local function make_tier_rows(tab: string): { any }
     local rows: { any } = {}
@@ -5512,9 +5348,7 @@ local function make_price_rows(): { any }
     return rows
 end
 
--- ---------------------------------------------------------------------------
 -- Build the page after loading saved state
--- ---------------------------------------------------------------------------
 
 load_cfg()
 load_prices()
@@ -5558,10 +5392,6 @@ page = UI.page({
         CFG.sync_trans_ui()
         pf.trans = (CFG.now_ms() or 0.0) - (t or 0.0)
         t = CFG.now_ms()
-        -- The Stats tab is the only place these rows are shown. Filling them
-        -- on every menu open forced a slow handling-field read even when the
-        -- player just wanted the Drift/Handling/Prices tabs. Refresh lazily
-        -- when the Stats tab is actually visible (and immediately on switch).
         if veh ~= nil then
             if page.tab == nil or page.tab == 3 then
                 refresh_stats(veh)
@@ -5585,12 +5415,6 @@ list_club = page.tabs[4].list
 list_prices = page.tabs[5].list
 
 UI.register("Driftify", page, { desc = "Per-vehicle tiered drift and performance upgrades, Drift Club and in-game mod shop page. Uses the rebindable Menu key (F5 by default)." })
--- The menu shortcut is polled in the tick below with the configured key and
--- pad combo (Options > Menu key), instead of ui_kit's fixed F5 binding.
--- Keep the bottom button-hint row inside the game's 360 script-sprite frame
--- budget: ui_kit draws every hint letter 5 times (4 outline passes + fill) and
--- the keyboard "Backspace" label alone is 9 letters. The tab bar already shows
--- the LB / RB icons, so the hint row only needs the short "Esc" / "B" back hint.
 if UI.input ~= nil and UI.input.bind ~= nil then
     pcall(UI.input.bind, "back", nil, nil, "Esc", nil)
 end
@@ -5620,19 +5444,8 @@ local function block_game_controls(): boolean
     return true
 end
 
--- ---------------------------------------------------------------------------
 -- Direct2D HUD sync (drift meter + speedometer + startup/update notice; no ui_kit)
--- ---------------------------------------------------------------------------
 
--- Sends the HUD cards to driftify-core.asi only when a visible card's content
--- or visibility actually changed. Stored on the HUD table so it adds no extra
--- top-level locals (Luau's 200-register chunk limit).
---   * All hidden: one tiny "all hidden" event on the transition, then a
---     branch-only early-out (no table/string allocation per tick).
---   * Visible: runs only when HUD.dirty was set by the code that changed a
---     displayed field / flag, or when the menu opened/closed (busy flips).
---     A hidden card's strings are never sent, so drift scoring text changes
---     with the Drift meter OFF cost nothing.
 HUD.sync = function()
     local busy = if type(UI.busy) == "function" then UI.busy() else false
     local drift_vis = (not busy) and HUD.drift_visible and CFG.drift_meter
@@ -5698,14 +5511,7 @@ HUD.sync = function()
     pcall(ev.emit, "driftify:hud", payload)
 end
 
--- ---------------------------------------------------------------------------
 -- Startup loading report + update notification
--- ---------------------------------------------------------------------------
--- HUD.boot holds the startup sequence (no extra top-level locals). The first
--- tick already did the saved-state load, core ping, price refresh and Mod Shop
--- label registration; this stages a readable progress report on the notice
--- card, holds the final "Driftify Loaded / Press F5 or LB+Right" message, and
--- only then shows an update notice if GitHub reports a newer stable release.
 HUD.menu_hint = function(): string
     local key = CFG.menu_key or "F5"
     local pads = CFG.menu_pads or {}
@@ -5938,9 +5744,7 @@ HUD.tick_boot = function(dt: number, busy: boolean)
     end
 end
 
--- ---------------------------------------------------------------------------
 -- Main tick
--- ---------------------------------------------------------------------------
 
 vise.on_tick(function(dt: number)
     clock += dt
@@ -6028,11 +5832,6 @@ vise.on_tick(function(dt: number)
         vise.log(if is_open then "[driftify] MENU open" else "[driftify] MENU closed")
     end
 
-    -- While the Driftify menu is open, switch the player's gameplay controls off
-    -- and block the firing / vehicle actions EVERY tick, AFTER ui_kit ticked:
-    -- ui_kit's own block() calls DISABLE_CONTROL_ACTION(..., false) on its list
-    -- (including INPUT_ATTACK) and would otherwise re-enable firing for the rest
-    -- of the frame. Restore control as soon as the page closes.
     if is_open then
         DBG.tblk0 = CFG.now_ms()
         block_game_controls()
@@ -6076,11 +5875,6 @@ vise.on_tick(function(dt: number)
     if veh ~= nil then
         local vk = veh_key(veh)
         if is_open then
-            -- Stats are visible only on the Stats tab: skip the handling-field
-            -- refresh everywhere else (and refresh at once when switching to
-            -- Stats or when the current car changes). While the menu is open
-            -- the player controls are locked, so the values do not change on
-            -- their own; a slow 5 s safety refresh covers external scripts.
             local stats_visible = page.tab == nil or page.tab == 3
             if stats_visible then
                 stats_elapsed += dt
@@ -6228,11 +6022,6 @@ vise.on_tick(function(dt: number)
                 end
             end
         else
-            -- Mod-shop BUY fallback: the stock shop button is greyed for cloned
-            -- Driftify rows, but selecting a row still previews it by applying
-            -- our catalog item to its Driftify slot. Pressing BUY (Enter) while
-            -- such a preview is installed completes the purchase ourselves.
-            -- Poll BUY (Enter / pad A) every tick so a short tap is never missed.
             local buy_pressed = false
             do
                 local inp = (vise :: any).input
@@ -6439,16 +6228,7 @@ vise.on_tick(function(dt: number)
             end
         end
 
-        -- Final-drive invariant watcher (Take-Off + Top Speed): the stored
-        -- gearbox ratio must stay (stock x Take-Off) / (game max-speed factor).
-        -- The plugin now enforces this itself inside the cheap 'gear' RPC path
-        -- (armed via CFG.fd_arm), so there is no per-tick memory RPC here.
 
-        -- Drift Club: sample the car at 20 Hz. There is no real speed limit:
-        -- slow slides count. Points come from the distance slid x multiplier,
-        -- and the multiplier grows +0.5x every 15 m of one continuous slide.
-        -- Speed comes from the velocity vector itself (GET_ENTITY_SPEED is not
-        -- needed), and the forward-vector call is only made once moving.
         RUN.sample += dt
         if RUN.sample >= DRIFT_SAMPLE_DT then
             DBG.ts0 = CFG.now_ms()
@@ -6476,10 +6256,6 @@ vise.on_tick(function(dt: number)
                             in_slip = true
                             RUN.cur_slip = slip
                             RUN.slip_hold += step
-                            -- A drift only starts after the angle has held at
-                            -- 20+ degrees for DRIFT_ENTER_HOLD (wheelspin / kerb
-                            -- twitches are shorter). Once a combo exists, only
-                            -- samples at 20+ degrees keep it growing.
                             if RUN.slip_hold >= DRIFT_ENTER_HOLD or RUN.combo_dist > 0.0 then
                                 drifting = true
                                 local d = hspd * step
@@ -6739,11 +6515,6 @@ vise.on_tick(function(dt: number)
             local dd = (DBG.td1 or 0.0) - (DBG.td0 or 0.0)
             local ds = (DBG.ts1 or 0.0) - (DBG.ts0 or 0.0)
             local dh = (DBG.th1 or 0.0) - (DBG.th0 or 0.0)
-            -- Expanded breakdown: sample includes its bank; ui = UI.tick
-            -- (poll = d2d_poll + update, sync = d2d_sync model build + emit),
-            -- combo = menu key read, block = block_game_controls, menusync =
-            -- menu-open periodic club / wallet / stats refresh, other = the
-            -- remainder (vehicle lookup, shop watcher, drift HUD text, etc.).
             vise.log(string.format(
                 "[driftify] SLOW tick=%.1fms drive=%.1f sample=%.1f(bank=%.1f save=%.1f) hud=%.1f ui=%.1f(poll=%.1f sync=%.1f) combo=%.1f open=%.1f block=%.1f menusync=%.1f other=%.1f menu=%s",
                 total, dd, ds, DBG.tbk_sum or 0.0, DBG.tbk_save or 0.0, dh,
@@ -6754,13 +6525,6 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    -- Menu diagnostics (not rate-limited: each slow occurrence logs once):
-    -- OPENCOST splits the menu key press -> UI.toggle_open -> UI.focus path
-    -- (settle = input latch poll, onopen = page.on_open, emit = model build +
-    -- serialization + plugin parse); the page.on_open parts and the
-    -- refresh_stats calls are named individually. MENUSYNCCOST splits the
-    -- while-open periodic refresh (p_club / p_trans every 0.5 s, p_stats every
-    -- 1.5 s).
     if DBG.tcmb_hit == true and (DBG.topn or 0.0) >= 15.0 then
         local pf = DBG.prof
         vise.log(string.format(

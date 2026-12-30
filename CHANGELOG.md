@@ -12,6 +12,26 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-30 — Fix: unstable script skipped over VISE's 262,144-byte source limit
+
+### Fixed
+- **No Driftify loading card, HUD cards or F5 menu after the startup/update
+  notice update:** the new code grew `scripts\driftify.luau` to 270,035 bytes
+  and VISE's default Luau package limit is **262,144 bytes**. The host logged
+  `Luau package not loaded: driftify/scripts/driftify.luau is over the
+  262144-byte source limit` and skipped the package; the plugin loaded fine, so
+  only the script (menu, cards, notices, updates) was missing.
+- **Script trimmed back to 252,321 bytes (LF; ~258.9 KB if checked out CRLF)**
+  by condensing/removing verbose full-line comment blocks and decorative
+  comment rules only — no behavior or logic changes. Offline logic tests and
+  UI-layer tests still pass (`RESULT failures=0`); `luau-compile` passes.
+- **Guardrails added:** `tools\build_unstable.ps1` now throws when
+  `scripts\driftify.luau` exceeds 262,144 bytes so an unstable zip cannot ship
+  with a package the default VISE config will skip; `.gitattributes` forces
+  `*.luau` to LF on checkout so CRLF conversion cannot push it over.
+
+---
+
 ## 2026-12-30 — Startup loading report, "Driftify Loaded" notice + update notification
 
 ### Added
