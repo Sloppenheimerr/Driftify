@@ -12,6 +12,25 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-30 — Rolling GitHub unstable build + LB/RB menu tabs no longer fire
+
+### Fixed
+- **F5 menu LB/RB tab switching in a car pulled out or fired a gun:** the
+  controller preset maps LB/RB to keys also read as the game's next/previous
+  weapon and drive-by attack. Restored the full gameplay block list while the
+  menu is open (melee, weapon wheel/next/previous weapon, cover, jump/sprint/
+  duck, movement, vehicle accelerate/brake/handbrake/horn/move) and added the
+  car/boat/plane attack/aim action names, so LB/RB only switch menu tabs.
+
+### Added
+- **Rolling `unstable` prerelease for GitHub:** `.github/workflows/unstable.yml`
+  runs on every push to `main` (and manual dispatch), builds the plugin,
+  packages the mod with `tools\build_unstable.ps1` as
+  `Driftify-Mod-unstable.zip`, and replaces the `unstable` prerelease asset.
+  The zip carries `BUILD-UNSTABLE.txt` with the source commit and build time.
+
+---
+
 ## 2026-12-29 — Drift Kit T2 back to reduce-grip; Drift Assist removed
 
 ### Changed

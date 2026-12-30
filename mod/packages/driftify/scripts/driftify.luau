@@ -1723,19 +1723,29 @@ local game_control_off = false
 -- open (SET_PLAYER_CONTROL(0,0,0) is also called, which already covers normal
 -- movement/driving). These are the ones that leak through it and matter for
 -- menu use: firing / aiming (on foot and drive-by in a car), melee, weapon
--- wheel/selection, enter/exit, phone and context interactions.
+-- wheel/selection (LB/RB tab over in the menu but the controller preset maps
+-- them to Q/Tab, which the game also reads as next/previous weapon and pulls
+-- out or fires a gun), enter/exit, phone and context interactions, plus the
+-- movement / vehicle inputs the menu keys (Tab, Q, E, F, Space, arrows) hit.
 -- Menu-navigation families (INPUT_GAME_MENU_* / INPUT_FRONTEND_*) are left
 -- alone because the menu reads them through PAD::IS_CONTROL_PRESSED.
 local MENU_BLOCK_NAMES: { string } = {
     "INPUT_ATTACK", "INPUT_ATTACK2", "INPUT_AIM",
-    "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY",
+    "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY", "INPUT_MELEE_ATTACK_ALTERNATE", "INPUT_MELEE_BLOCK",
     "INPUT_RELOAD", "INPUT_OPEN_WHEEL_MENU", "INPUT_SELECT_WEAPON", "INPUT_DRAW_WEAPON",
-    "INPUT_CHARACTER_WHEEL",
+    "INPUT_WEAPON_WHEEL_UD", "INPUT_WEAPON_WHEEL_LR", "INPUT_WEAPON_WHEEL_NEXT", "INPUT_WEAPON_WHEEL_PREV",
+    "INPUT_SELECT_NEXT_WEAPON", "INPUT_SELECT_PREV_WEAPON", "INPUT_CHARACTER_WHEEL",
     "INPUT_VEH_ATTACK", "INPUT_VEH_ATTACK2", "INPUT_VEH_AIM",
+    "INPUT_VEH_CAR_ATTACK", "INPUT_VEH_CAR_AIM",
+    "INPUT_VEH_FLY_ATTACK", "INPUT_VEH_FLY_AIM", "INPUT_VEH_PLANE_ATTACK", "INPUT_VEH_BOAT_AIM", "INPUT_VEH_PLANE_AIM",
     "INPUT_VEH_PASSENGER_ATTACK", "INPUT_VEH_PASSENGER_AIM",
     "INPUT_VEH_SELECT_NEXT_WEAPON", "INPUT_VEH_SELECT_PREV_WEAPON",
+    "INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE", "INPUT_VEH_HANDBRAKE", "INPUT_VEH_HORN",
+    "INPUT_VEH_MOVE_LR", "INPUT_VEH_MOVE_UD", "INPUT_VEH_MOVE_LEFT_ONLY", "INPUT_VEH_MOVE_RIGHT_ONLY",
     "INPUT_VEH_EXIT", "INPUT_ENTER", "INPUT_PHONE", "INPUT_SPECIAL_ABILITY",
-    "INPUT_CONTEXT", "INPUT_CONTEXT_Y", "INPUT_CONTEXT_SECONDARY",
+    "INPUT_CONTEXT", "INPUT_CONTEXT_Y", "INPUT_CONTEXT_SECONDARY", "INPUT_COVER",
+    "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_MOVE_UP_ONLY", "INPUT_MOVE_DOWN_ONLY",
+    "INPUT_MOVE_LEFT_ONLY", "INPUT_MOVE_RIGHT_ONLY", "INPUT_JUMP", "INPUT_SPRINT", "INPUT_DUCK",
 }
 local MENU_BLOCK_HASHES: { number } = {}
 for _, nm in ipairs(MENU_BLOCK_NAMES) do

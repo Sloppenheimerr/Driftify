@@ -1,0 +1,55 @@
+name: Unstable build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unstable-build
+  cancel-in-progress: false
+
+jobs:
+  unstable:
+    runs-on: windows-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+
+      - name: Build plugin and package unstable zip
+        shell: pwsh
+        run: ./tools/build_unstable.ps1
+
+      - name: Update rolling unstable pre-release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = 'unstable'
+          $sha = $env:GITHUB_SHA
+          $short = $sha.Substring(0, 7)
+          $notesPath = 'dist/release-notes.md'
+          $notes = @"
+          Rolling **unstable** build of Driftify from ``main`` at commit ``$sha``.
+
+          - Download **Driftify-Mod-unstable.zip** below.
+          - Extract it and run **Install-Driftify.bat**.
+          - Requires an existing VISE 1.2.x install (Vodka Continued or LMB). VISE is not bundled.
+          - Built automatically by [this workflow run]($($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)) on $($env:GITHUB_EVENT_NAME) at $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')) UTC.
+
+          This pre-release is replaced on every push to ``main`` and may contain bugs.
+          "@
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
+
+          gh release view $tag --json id *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete $tag --yes --cleanup-tag
+            if ($LASTEXITCODE -ne 0) { throw "could not delete old $tag release" }
+          }
+          gh release create $tag ./dist/Driftify-Mod-unstable.zip --target $sha --prerelease --title "Driftify Unstable ($short)" --notes-file $notesPath
+          if ($LASTEXITCODE -ne 0) { throw "could not create $tag release" }

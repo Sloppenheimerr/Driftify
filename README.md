@@ -25,6 +25,8 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 | `third_party\vise\include\vise.h` | VISE public C ABI header (needed to build the plugin) |
 | `third_party\vise\LICENSE` | VISE MIT license text |
 | `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (24 parts) byte-for-byte |
+| `tools\build_unstable.ps1` | Builds the plugin and packages the share layout as `dist\Driftify-Mod-unstable.zip` (used by the GitHub workflow) |
+| `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
 | `CHANGELOG.md` | Additions and changes log (only the changes since the last posted website build) |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
@@ -137,6 +139,26 @@ node tools\gen_modshop_manifest.js
 `plugin\build.ps1` accepts `-VcVars <vcvars64.bat>` and `-SdkInclude <vise.h folder>`
 if auto-detection does not find your toolchain. The offline tests are local
 tooling (not shipped in this repository).
+
+### Unstable build (GitHub)
+
+Every push to `main` (or a manual run of the **Unstable build** workflow) builds
+`driftify-core.asi`, packages the mod with `tools\build_unstable.ps1` and replaces
+the rolling prerelease at:
+
+**https://github.com/Sloppenheimerr/Driftify/releases/tag/unstable**
+
+Download `Driftify-Mod-unstable.zip`, extract it and run `Install-Driftify.bat`.
+The zip contains `BUILD-UNSTABLE.txt` with the source commit and build time.
+The release is a prerelease rebuilt on every push to `main`; it is not a stable
+release.
+
+To make the same zip locally:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_unstable.ps1
+# -> dist\Driftify-Mod-unstable.zip  (add -SkipPluginBuild to reuse the built .asi)
+```
 
 ---
 
