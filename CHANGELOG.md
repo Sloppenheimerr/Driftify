@@ -12,7 +12,7 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
-## 2026-12-30 — Reverse Only: purchasable Transmission toggle
+## 2026-12-30 — Reverse Only: purchasable Transmission toggle + delay slider
 
 ### Added
 - **Reverse Only** one-time unlock + ON/OFF toggle in Handling > Transmission
@@ -23,8 +23,14 @@ build (Route 2)" snapshot, which is the posted build) is kept in
   forward; releasing it restores the normal gear range. Works in Stock Auto,
   Driftify Auto and Manual whenever the custom drivetrain is enabled and not
   paused by Kerosene. OFF restores the stock brake/reverse behavior.
-  Unlock + toggle state are saved in `driftify_cfg_v2`
-  (`reverse_only_unlocked`, `reverse_only`).
+- **Reverse delay slider** in Transmission (0.00–1.00 s, step 0.05 s, default
+  0.00 s): how long the reverse input must be held before reverse engages;
+  0.00 s engages on the same frame as the press.
+- **Same-frame Reverse Only fast path:** press/release detection and the gear
+  range switch now run every tick instead of on the 20 Hz shift-update throttle
+  (was up to ~50–100 ms of script-side lag before reverse engaged or released).
+  Unlock, toggle and delay are saved in `driftify_cfg_v2`
+  (`reverse_only_unlocked`, `reverse_only`, `reverse_delay`).
 
 ---
 

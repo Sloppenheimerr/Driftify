@@ -74,10 +74,11 @@ folder.
 - Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /
   Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads.
   **Reverse Only** is a one-time purchasable unlock (default $5,000, editable
-  on the Prices tab) that reveals an ON/OFF toggle; ON forces reverse gear
-  whenever the brake/reverse input is held, even while rolling forward, in all
-  transmission modes (including Stock Auto). OFF keeps the stock brake/reverse
-  behavior.
+  on the Prices tab) that reveals an ON/OFF toggle and a **Reverse delay**
+  slider (0.00–1.00 s, default 0.00). ON forces reverse gear whenever the
+  brake/reverse input is held, even while rolling forward, in all transmission
+  modes (including Stock Auto); the same-frame fast path engages on the first
+  tick at 0.00 s. OFF keeps the stock brake/reverse behavior.
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.

@@ -1339,6 +1339,7 @@ local CFG = {
     drivetrain_unlocked = false,
     reverse_only_unlocked = false,
     reverse_only = false, -- Transmission toggle: ON = reverse input only reverses
+    reverse_delay = 0.0, -- seconds the reverse input must be held (0 = instant)
     -- Drift Settings > Front Grip values, one per specific car (same key as
     -- TIERS: model + plate). A car never inherits another car's value.
     front_grips = {} :: { [string]: number },
@@ -1931,6 +1932,7 @@ local function save_cfg()
         drivetrain_unlocked = CFG.drivetrain_unlocked,
         reverse_only_unlocked = CFG.reverse_only_unlocked,
         reverse_only = CFG.reverse_only,
+        reverse_delay = CFG.reverse_delay,
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad, scans = CFG.scans,
         speed_unit = CFG.speed_unit, speedo = CFG.speedo, drift_meter = CFG.drift_meter,
         drive_enabled = CFG.drive_enabled,
@@ -1979,6 +1981,9 @@ local function load_cfg()
         CFG.reverse_only = t.reverse_only
     elseif CFG.reverse_only_unlocked then
         CFG.reverse_only = true
+    end
+    if type(t.reverse_delay) == "number" and t.reverse_delay == t.reverse_delay then
+        CFG.reverse_delay = math.clamp(t.reverse_delay, 0.0, 1.0)
     end
     if type(t.menu_key) == "string" then
         for _, k in ipairs(CFG.menu_keys) do
@@ -3008,6 +3013,8 @@ local DRIVE: { [string]: any } = {
     reverse_speed = 0.6, -- m/s below which the game may pick reverse / launch
     -- Brake/reverse control hashes: INPUT_VEH_BRAKE + INPUT_VEH_CAR_BRAKE.
     rev_hashes = { 0x6E1F639B, 0xD1887B3F },
+    rev_holding = false, -- fast path currently forces reverse gear 0
+    rev_since = nil :: number?, -- clock when the reverse input was first held
     -- Rev-limiter plateau detection: highest rpm seen in the current gear and
     -- when it last rose. Lets low-revving cars whose limiter sits below the
     -- configured upshift RPM still upshift instead of bouncing in one gear.
@@ -3223,6 +3230,8 @@ DRIVE.forget = function()
     DRIVE.cache_at = -1.0
     DRIVE.rpm_peak = 0.0
     DRIVE.rpm_peak_at = 0.0
+    DRIVE.rev_holding = false
+    DRIVE.rev_since = nil
 end
 
 -- Restores the game's stock gear range on the car Driftify was driving.
@@ -3406,6 +3415,79 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     if mode == 0 and not rev_only then
         return
     end
+
+    -- Reverse Only fast path: runs EVERY tick (not on the 20 Hz shift
+    -- throttle) so pressing or releasing the brake/reverse input changes the
+    -- gear range on the same frame. Reverse delay is the hold time before
+    -- reverse engages (0 = instant).
+    if rev_only then
+        local held = DRIVE.reverse_held()
+        if held then
+            if DRIVE.rev_holding then
+                if clock >= DRIVE.reassert_at then
+                    DRIVE.set_range(veh, 0, 0)
+                    DRIVE.last_max = 0
+                    DRIVE.last_min = 0
+                    DRIVE.reassert_at = clock + 5.0
+                end
+                return
+            end
+            local since = DRIVE.rev_since
+            if since == nil then
+                since = clock
+                DRIVE.rev_since = since
+            end
+            if clock - since >= CFG.reverse_delay then
+                DRIVE.rev_since = nil
+                DRIVE.rev_holding = true
+                DRIVE.set_range(veh, 0, 0)
+                DRIVE.last_max = 0
+                DRIVE.last_min = 0
+                DRIVE.reassert_at = clock + 5.0
+                DRIVE.gear = 0
+                DRIVE.cache_vkey = vkey
+                DRIVE.cache_gear = 0
+                DRIVE.locked = false
+                DRIVE.last_shift = clock
+                return
+            end
+            -- Waiting for the delay: the normal gearbox keeps working for now.
+        elseif DRIVE.rev_holding then
+            -- Released: restore the gear range on the same tick.
+            DRIVE.rev_holding = false
+            DRIVE.rev_since = nil
+            if mode == 0 then
+                DRIVE.set_range(veh, DRIVE.count, 0)
+                DRIVE.last_max = DRIVE.count
+                DRIVE.last_min = 0
+            else
+                DRIVE.set_range(veh, 1, 0)
+                DRIVE.last_max = 1
+                DRIVE.last_min = 0
+                DRIVE.locked = false
+            end
+            DRIVE.reassert_at = clock + 0.5
+            DRIVE.next_update = clock
+        else
+            DRIVE.rev_since = nil
+        end
+    elseif DRIVE.rev_holding then
+        -- Reverse Only was switched off while holding: restore the range.
+        DRIVE.rev_holding = false
+        DRIVE.rev_since = nil
+        if mode == 0 then
+            DRIVE.set_range(veh, DRIVE.count, 0)
+            DRIVE.last_max = DRIVE.count
+            DRIVE.last_min = 0
+        else
+            DRIVE.set_range(veh, 1, 0)
+            DRIVE.last_max = 1
+            DRIVE.last_min = 0
+            DRIVE.locked = false
+        end
+        DRIVE.reassert_at = clock + 0.5
+    end
+
     -- Shift decisions do not need 60 Hz: 20 Hz keeps shifts responsive while
     -- cutting the expensive core/game native calls by more than half.
     if clock < DRIVE.next_update then
@@ -3430,40 +3512,8 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     DRIVE.cache_at = clock
 
     if mode == 0 then
-        -- Stock Auto + Reverse Only: hold gear 0 while the brake/reverse input
-        -- is down, then restore the stock gear range once it is released.
-        if rev_only and DRIVE.reverse_held() then
-            if DRIVE.last_max ~= 0 or DRIVE.last_min ~= 0 or clock >= DRIVE.reassert_at then
-                DRIVE.set_range(veh, 0, 0)
-                DRIVE.last_max = 0
-                DRIVE.last_min = 0
-                DRIVE.reassert_at = clock + 5.0
-            end
-            DRIVE.gear = 0
-            DRIVE.cache_gear = 0
-            DRIVE.last_shift = clock
-        elseif DRIVE.last_max ~= -99 and (DRIVE.last_max ~= count or DRIVE.last_min ~= 0) then
-            DRIVE.set_range(veh, count, 0)
-            DRIVE.last_max = count
-            DRIVE.last_min = 0
-            DRIVE.reassert_at = clock + 0.5
-        end
-        return
-    end
-
-    -- Reverse Only (Driftify Auto / Manual): holding the brake/reverse input
-    -- forces reverse immediately, even while the car is still rolling forward.
-    if rev_only and DRIVE.reverse_held() then
-        if DRIVE.last_max ~= 0 or DRIVE.last_min ~= 0 or clock >= DRIVE.reassert_at then
-            DRIVE.set_range(veh, 0, 0)
-            DRIVE.last_max = 0
-            DRIVE.last_min = 0
-            DRIVE.reassert_at = clock + 5.0
-        end
-        DRIVE.gear = 0
-        DRIVE.cache_gear = 0
-        DRIVE.locked = false
-        DRIVE.last_shift = clock
+        -- Stock Auto: Reverse Only is handled entirely by the fast path above;
+        -- otherwise leave the stock gearbox untouched.
         return
     end
 
@@ -4455,6 +4505,7 @@ CFG.sync_reverse_ui = function()
     end
     local ur = tm:get("reverse_only_unlock")
     local tr = tm:get("reverse_only")
+    local dr = tm:get("reverse_delay")
     if ur ~= nil then
         ur.hidden = CFG.reverse_only_unlocked
         ur.badge = badge
@@ -4462,6 +4513,10 @@ CFG.sync_reverse_ui = function()
     if tr ~= nil then
         tr.hidden = not CFG.reverse_only_unlocked
         tr.value = CFG.reverse_only
+    end
+    if dr ~= nil then
+        dr.hidden = not CFG.reverse_only_unlocked
+        dr.value = CFG.reverse_delay
     end
 end
 
@@ -4887,6 +4942,7 @@ local function make_trans_menu(): any
     -- selects reverse gear, even while the car is still rolling forward.
     local rev_unlock_row: any
     local rev_toggle_row: any
+    local rev_delay_row: any
     local function rev_unlock_buy()
         if CFG.reverse_only_unlocked then
             return
@@ -4921,6 +4977,8 @@ local function make_trans_menu(): any
         rev_unlock_row.hidden = true
         rev_toggle_row.hidden = false
         rev_toggle_row.value = true
+        rev_delay_row.hidden = false
+        rev_delay_row.value = CFG.reverse_delay
         CFG.sync_reverse_ui()
         DRIVE.on_capability_changed()
         if CFG.trans_menu ~= nil and CFG.trans_menu.select ~= nil then
@@ -4955,16 +5013,38 @@ local function make_trans_menu(): any
             end
             DRIVE.last_max = -99
             DRIVE.last_min = -99
+            DRIVE.rev_holding = false
+            DRIVE.rev_since = nil
         end
         DRIVE.on_capability_changed()
         CFG.sync_reverse_ui()
         set_status("Reverse Only " .. (if on then "ON" else "OFF"))
     end, { id = "reverse_only", desc = "ON: reverse input only reverses. OFF: stock.", hidden = not CFG.reverse_only_unlocked })
+    rev_delay_row = UI.slider("Reverse delay", {
+        id = "reverse_delay",
+        min = 0.0,
+        max = 1.0,
+        step = 0.05,
+        value = CFG.reverse_delay,
+        format = "%.2f s",
+        desc = "Hold time before reverse engages. 0 = instant.",
+        hidden = not CFG.reverse_only_unlocked,
+    }, function(v: number)
+        if not CFG.reverse_only_unlocked then
+            set_status("Reverse Only is locked")
+            return
+        end
+        CFG.reverse_delay = math.clamp(math.floor(v * 100.0 + 0.5) / 100.0, 0.0, 1.0)
+        save_cfg()
+        CFG.sync_reverse_ui()
+        set_status(string.format("Reverse delay: %.2fs", CFG.reverse_delay))
+    end)
     CFG.ui_trans_mode = mode_row
     CFG.ui_trans_gear = gear_row
     CFG.ui_rev_unlock = rev_unlock_row
     CFG.ui_rev_toggle = rev_toggle_row
-    return UI.menu("Transmission", { mode_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row })
+    CFG.ui_rev_delay = rev_delay_row
+    return UI.menu("Transmission", { mode_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row, rev_delay_row })
 end
 
 local function make_drift_rows(): { any }
