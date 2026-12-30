@@ -46,6 +46,8 @@ local wallet = 50000
 local calls = {}
 local disabled_actions = {}
 local writes = {}
+-- mock of the plugin's final-drive watcher (fd_set + gear RPC) lives on `vise` (register budget)
+local hud_events = {}
 local label_sets = {}
 local hints = {}
 local notices = {}
@@ -385,13 +387,49 @@ local function rpc_mock(req)
     elseif req.op == "set" then
         local applied = vise.native.call("VISE::_SET_VEHICLE_HANDLING_F32", "h,u32,f32->b", h, req.f, req.v)
         return { id = id, ok = if applied then 1 else 0 }
+    elseif req.op == "get_many" then
+        local vs = {}
+        for item in string.gmatch(tostring(req.fs), "[^,]+") do
+            local f = tonumber(item)
+            local found, v = vise.native.call("VISE::_GET_VEHICLE_HANDLING_F32", "h,u32->b,f32", h, f)
+            table.insert(vs, if found and type(v) == "number" then v else -1.0e30)
+        end
+        return { id = id, ok = 1, vs = vs }
+    elseif req.op == "set_many" then
+        local fs, vals = {}, {}
+        for item in string.gmatch(tostring(req.fs), "[^,]+") do table.insert(fs, tonumber(item)) end
+        for item in string.gmatch(tostring(req.vs), "[^,]+") do table.insert(vals, tonumber(item)) end
+        local vs = {}
+        for i, f in ipairs(fs) do
+            local applied = vise.native.call("VISE::_SET_VEHICLE_HANDLING_F32", "h,u32,f32->b", h, f, vals[i])
+            local found, v = vise.native.call("VISE::_GET_VEHICLE_HANDLING_F32", "h,u32->b,f32", h, f)
+            table.insert(vs, if applied and found and type(v) == "number" then v else -1.0e30)
+        end
+        return { id = id, ok = 1, vs = vs }
     elseif req.op == "raw" then
         local found, v = vise.native.call("VISE::_GET_VEHICLE_HANDLING_RAW_F32", "h,u32->b,f32", h, req.o)
         if found then return { id = id, ok = 1, v = v } end
         return { id = id, ok = 0 }
     elseif req.op == "braw" then
         return { id = id, ok = 1, v = 0.0 }
+    elseif req.op == "fd_set" then
+        vise.__fd_targets = vise.__fd_targets or {}
+        local v = tonumber(req.v) or 0.0
+        vise.__fd_targets[h] = if v > 0 then v else nil
+        return { id = id, ok = 1 }
     elseif req.op == "gear" then
+        -- Mock the plugin's final-drive invariant watcher (runs inside gear RPC).
+        local tgt = if vise.__fd_targets ~= nil then vise.__fd_targets[h] else nil
+        if tgt ~= nil and tgt > 0 then
+            local okm, mfac = vise.native.call("VISE::_GET_VEHICLE_HANDLING_F32", "h,u32->b,f32", h, joaat("fMaxSpeedScale"))
+            local okf, fd = vise.native.call("VISE::_GET_VEHICLE_HANDLING_F32", "h,u32->b,f32", h, joaat("fFinalDriveRatio"))
+            if okm and okf and type(mfac) == "number" and mfac > 0.05 and type(fd) == "number" then
+                local want = math.clamp(tgt / mfac, 0.1, 20.0)
+                if math.abs(fd - want) > 0.01 then
+                    vise.native.call("VISE::_SET_VEHICLE_HANDLING_F32", "h,u32,f32->b", h, joaat("fFinalDriveRatio"), want)
+                end
+            end
+        end
         local c = vise.native.call("VISE::_GET_VEHICLE_GEAR_COUNT", "h->i32", h)
         local g = vise.native.call("VISE::_GET_VEHICLE_GEAR", "h->i32", h)
         if type(c) == "number" and c > 0 then
@@ -455,6 +493,9 @@ vise = {
                     for _, fn in ipairs(list) do fn(resp) end
                 end
             end
+            if name == "driftify:hud" and type(payload) == "table" then
+                table.insert(hud_events, deepcopy(payload))
+            end
             return 0
         end,
     },
@@ -469,6 +510,10 @@ vise.input = {
 -- ---------------------------------------------------------------- run script
 -- @@HEAD_END@@
 -- @@TAIL_START@@
+local function hudx(which)
+    local e = hud_events[#hud_events]
+    return e and e[which] or { visible = false, title = "", value = "", lines = {} }
+end
 local page = UI.__registered.target
 check(page ~= nil, "page registered")
 UI.__opened[page] = true
@@ -589,7 +634,7 @@ for _, n in ipairs(calls) do if n == "PLAYER::SET_PLAYER_CONTROL" then spc_calls
 check(spc_calls > 0 and player_control == false, "SET_PLAYER_CONTROL re-asserted every tick while open")
 local nlabels = 0
 for _ in pairs(label_sets) do nlabels += 1 end
-check(nlabels == 49, "49 shop labels registered (tab + 6 lists + 6 cats + 18 names + 18 about): " .. tostring(nlabels))
+check(nlabels == 65, "65 shop labels registered (tab + 8 lists + 8 cats + 24 names + 24 about): " .. tostring(nlabels))
 check(label_sets[joaat("driftify_shop")] == "Driftify", "tab label text: " .. tostring(label_sets[joaat("driftify_shop")]))
 check(label_sets[joaat("driftify_list_engine_power")] == "Engine Power", "list label text: " .. tostring(label_sets[joaat("driftify_list_engine_power")]))
 check(label_sets[joaat("driftify_item_engine_power_t2_name")] == "Engine Power II", "item name label: " .. tostring(label_sets[joaat("driftify_item_engine_power_t2_name")]))
@@ -606,7 +651,7 @@ check(near(f("fCheatPowerIncrease"), 1.4), "power applied 1.4: " .. tostring(f("
 check(stats:get("st_f_fCheatPowerIncrease").text == "1.400", "stats power row shows 1.400: " .. tostring(stats:get("st_f_fCheatPowerIncrease").text))
 check(handling:get("engine_power").badge == "T1/3 $5,000", "engine_power badge T1: " .. tostring(handling:get("engine_power").badge))
 check(save_cars()["0xFR36|AAA111"] ~= nil and save_cars()["0xFR36|AAA111"].engine_power == 1, "tier 1 stored for this car only (0xFR36|AAA111)")
-check(drift:get("car_name").text == "FR36  1/18", "car row 1/18: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "FR36  1/24", "car row 1/24: " .. tostring(drift:get("car_name").text))
 
 -- 3. buy tier 2 and 3 (absolute, not additive)
 handling:get("engine_power").on_select()
@@ -634,6 +679,7 @@ check(drift:get("drivetrain_menu").menu:get("drivetrain_layout").hidden == true,
 check(drift:get("drivetrain_menu").menu:get("drivetrain_unlock").hidden == false, "Drivetrain unlock row visible when locked")
 check(prices:get("pr_drivetrain_swap") ~= nil and prices:get("pr_drivetrain_swap").value == 5000, "Prices tab Drivetrain unlock row defaults to $5,000: " .. tostring(prices:get("pr_drivetrain_swap") and prices:get("pr_drivetrain_swap").value))
 wallet += 30000
+CFG.wallet_cache = wallet
 -- Traction split: High-Speed Traction (handling) scales tyre friction + grip caps;
 -- Low-Speed Traction (handling) reduces launch wheelspin only. They are independent.
 check(drift:get("tire_grip") == nil, "old Tire & Traction row removed from Drift tab")
@@ -701,11 +747,13 @@ fg_slider.on_change(0.75)
 tick(1)
 check(near(f("fTractionBias"), 0.5), "locked Front Grip slider does not change fTractionBias: " .. tostring(f("fTractionBias")))
 wallet = 100
+CFG.wallet_cache = wallet
 unlock_fg.on_select()
 tick(1)
 check(storage["driftify_cfg_v2"] == nil or storage["driftify_cfg_v2"].front_grip_unlocked ~= true, "Front Grip unlock refused without enough cash")
 check(wallet == 100, "refused unlock leaves wallet 100: " .. tostring(wallet))
 wallet = 25000
+CFG.wallet_cache = wallet
 unlock_fg.on_select()
 tick(1)
 check(storage["driftify_cfg_v2"] ~= nil and storage["driftify_cfg_v2"].front_grip_unlocked == true, "Front Grip unlocked flag saved")
@@ -731,6 +779,7 @@ tick(1)
 check(near(f("fTractionBias"), 0.70), "Front Grip set to 0.70 for car A (kept for same-model isolation test)")
 check(near(fg_slider.value, 0.70), "slider value stays 0.70 for car A: " .. tostring(fg_slider.value))
 wallet = wfg_before
+CFG.wallet_cache = wallet
 check(drift:get("brakes") == nil, "Handbrake upgrade removed (crash fix)")
 check(near(f("fHandBrakeForce"), 0.7), "handbrake force never written (mock stock 0.7): " .. tostring(f("fHandBrakeForce")))
 handling:get("top_speed").on_select()
@@ -745,17 +794,22 @@ check(near(f("fGravity"), 9.8, 1e-6), "gravity untouched 9.8: " .. tostring(f("f
 check(near(f("fMaxSpeedScale"), 1.08), "top speed 8% -> max-speed factor 1.08: " .. tostring(f("fMaxSpeedScale")))
 check(near(f("fFinalDriveRatio"), 3.5 / 1.08), "top speed 8% divides final drive by 1.08: " .. tostring(f("fFinalDriveRatio")))
 -- Take-Off Acceleration: shorter final drive (stock 3.5 -> x1.15/1.30/1.50),
--- on top of the top-speed division.
+-- on top of the top-speed division. It also raises fInitialDriveMaxFlatVel by
+-- the same multiplier, so the top speed stays stock (69.63 x 1.08 x mult).
 wallet += 20000
+CFG.wallet_cache = wallet
 handling:get("final_drive").on_select()
 tick(1)
 check(near(f("fFinalDriveRatio"), 3.5 * 1.15 / 1.08), "final_drive T1 -> 3.5*1.15/1.08: " .. tostring(f("fFinalDriveRatio")))
+check(math.abs(f("fInitialDriveMaxFlatVel") - 69.63 * 1.08 * 1.15) < 0.01, "final_drive T1 max flat vel x1.15: " .. tostring(f("fInitialDriveMaxFlatVel")))
 handling:get("final_drive").on_select()
 tick(1)
 check(near(f("fFinalDriveRatio"), 3.5 * 1.30 / 1.08), "final_drive T2 -> 3.5*1.30/1.08: " .. tostring(f("fFinalDriveRatio")))
+check(math.abs(f("fInitialDriveMaxFlatVel") - 69.63 * 1.08 * 1.30) < 0.01, "final_drive T2 max flat vel x1.30: " .. tostring(f("fInitialDriveMaxFlatVel")))
 handling:get("final_drive").on_select()
 tick(1)
 check(near(f("fFinalDriveRatio"), 3.5 * 1.50 / 1.08), "final_drive T3 -> 3.5*1.50/1.08: " .. tostring(f("fFinalDriveRatio")))
+check(math.abs(f("fInitialDriveMaxFlatVel") - 69.63 * 1.08 * 1.50) < 0.01, "final_drive T3 max flat vel x1.50: " .. tostring(f("fInitialDriveMaxFlatVel")))
 check(handling:get("final_drive").badge == "MAX", "final_drive badge MAX: " .. tostring(handling:get("final_drive").badge))
 -- the game can re-derive the gearbox ratio at re-init: the watcher restores
 -- (stock x Take-Off) / max-speed factor
@@ -766,6 +820,7 @@ drift:get("drift_kit").on_select()
 tick(1)
 check(world.reduce_grip == false, "drift_kit T2 no longer enables reduce grip")
 wallet += 40000
+CFG.wallet_cache = wallet
 drift:get("drift_kit").on_select() -- T3: 1.2x power stacks on Engine Power 2.5
 tick(1)
 check(near(f("fCheatPowerIncrease"), 3.0), "drift_kit T3 stacks power: 2.5 * 1.2 = 3.0: " .. tostring(f("fCheatPowerIncrease")))
@@ -798,7 +853,7 @@ check(near(f("fFinalDriveRatio"), 3.5, 1e-6), "car B final drive stock 3.5: " ..
 check(near(f("fTyreGripFrontPeak"), 0.38, 1e-6), "car B front grip peak stock 0.38: " .. tostring(f("fTyreGripFrontPeak")))
 check(near(f("fTyreFrictionFront"), 0.50, 1e-6), "car B front tyre friction stock 0.50: " .. tostring(f("fTyreFrictionFront")))
 check(world.reduce_grip == false, "car B reduce grip false")
-check(drift:get("car_name").text == "FR36  0/18", "car B row 0/18: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "FR36  0/24", "car B row 0/24: " .. tostring(drift:get("car_name").text))
 check(handling:get("engine_power").badge == "T0/3 $2,000", "car B tier badge T0")
 -- same-model isolation: own stock capture + own Front Grip value
 check(storage["driftify_stock_v5"].cars["0xFR36|BBB222"] ~= nil, "car B captured its own stock entry (same model as car A)")
@@ -848,7 +903,7 @@ check(storage["driftify_stock_v5"].cars["0xCYPHER|CCC333"] ~= nil, "CYPHER stock
 check(near(f("fCheatPowerIncrease"), 1.0, 1e-6), "CYPHER power stock 1.0")
 check(near(f("fDriveBiasFront"), 0.5, 1e-6), "CYPHER bias stock 0.5")
 check(near(f("fGravity"), 9.8, 1e-6), "CYPHER gravity stock 9.8")
-check(drift:get("car_name").text == "CYPHER  0/18", "CYPHER row 0/18: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "CYPHER  0/24", "CYPHER row 0/24: " .. tostring(drift:get("car_name").text))
 check(near(f("fTractionBias"), 0.5, 1e-6), "CYPHER does not inherit any other car's Front Grip (stock 0.50): " .. tostring(f("fTractionBias")))
 check(near(fg_slider.value, 0.50, 1e-6), "Front Grip slider shows 0.50 for CYPHER: " .. tostring(fg_slider.value))
 
@@ -923,6 +978,7 @@ for _, e in ipairs({ "drift_kit", "low_traction", "high_traction", "drivetrain",
     if row and row.on_change then row.on_change(1000) end
 end
 wallet = 100
+CFG.wallet_cache = wallet
 local spent_before = storage["driftify_prices_v2"].spent or 0
 handling:get("engine_power").on_select()
 tick(1)
@@ -933,6 +989,7 @@ check(storage["driftify_prices_v2"].spent == spent_before, "spent unchanged when
 
 -- 12. if the native fails to change the value, readback mismatch is reported
 wallet = 50000
+CFG.wallet_cache = wallet
 local real_call = vise.native.call
 vise.native.call = function(name, sig, ...)
     local a = table.pack(...)
@@ -955,28 +1012,28 @@ SHOP_WALLET_DROP_UNTIL = 0.0
 -- A shop preview applies the item without charging the wallet; only a wallet
 -- drop (a real purchase) commits the live slot.
 world.slots[SLOT_ENGINE] = ITEM_ENGINE_T2
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 1.0), "preview without wallet drop ignored: " .. tostring(f("fCheatPowerIncrease")))
 wallet -= 5000
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 1.9), "shop engine t2 -> power 1.9: " .. tostring(f("fCheatPowerIncrease")))
 check(stats:get("st_f_fCheatPowerIncrease").text == "1.900", "stats show 1.900 after shop buy: " .. tostring(stats:get("st_f_fCheatPowerIncrease").text))
-check(drift:get("car_name").text == "CYPHER  2/18", "car row 2/18 after shop t2 (shop overrides menu t1): " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "CYPHER  2/24", "car row 2/24 after shop t2 (shop overrides menu t1): " .. tostring(drift:get("car_name").text))
 world.slots[SLOT_TOPSPEED] = ITEM_TOPSPEED_T1
 world.slots[SLOT_ENGINE] = ITEM_ENGINE_T3
 wallet -= 10000
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 2.5), "shop engine t3 -> power 2.5")
 check(near(f("fTopSpeedModifierPct"), 8.0), "shop top_speed t1 -> 8%: " .. tostring(f("fTopSpeedModifierPct")))
 check(math.abs(f("fInitialDriveMaxFlatVel") - 58.45 * 1.08) < 0.01, "shop top_speed t1 max vel *1.08: " .. tostring(f("fInitialDriveMaxFlatVel")))
 check(near(f("fSteeringLock"), 35.0), "fSteeringLock untouched on CYPHER: " .. tostring(f("fSteeringLock")))
-check(drift:get("car_name").text == "CYPHER  4/18", "car row 4/18: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "CYPHER  4/24", "car row 4/24: " .. tostring(drift:get("car_name").text))
 -- removing the shop engine item falls back to the F5 tier 1 (menu) -> 1.4
 world.slots[SLOT_ENGINE] = 0
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 2.5), "slot removal without wallet drop ignored (preview revert): " .. tostring(f("fCheatPowerIncrease")))
 wallet -= 1
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 2.5), "shop purchase persists in per-car tiers after slot clears: " .. tostring(f("fCheatPowerIncrease")))
 check(near(f("fTopSpeedModifierPct"), 8.0), "top_speed shop item still applied: " .. tostring(f("fTopSpeedModifierPct")))
 -- shop items are per vehicle: another FR36 with empty slots stays stock
@@ -1001,7 +1058,7 @@ check(near(f("fTopSpeedModifierPct"), 8.0), "CYPHER re-entry: shop top speed t1 
 opt("reset_car").on_select(); tick(1); opt("reset_car").on_select(); tick(1)
 check((world.slots[SLOT_ENGINE] or 0) == 0 and (world.slots[SLOT_TOPSPEED] or 0) == 0, "reset removes shop items from car slots")
 check(save_cars()["0xCYPHER|CCC333"] == nil, "reset clears F5 tiers after shop buy")
-tick(40)
+tick(80)
 tick(70)
 check(near(f("fCheatPowerIncrease"), 1.0), "no re-apply after reset (slots empty): " .. tostring(f("fCheatPowerIncrease")))
 check(near(f("fTopSpeedModifierPct"), 0.0), "top speed back to CYPHER stock 0: " .. tostring(f("fTopSpeedModifierPct")))
@@ -1041,12 +1098,12 @@ in_vehicle = true
 tick(3)
 check(near(f("fCheatPowerIncrease"), 2.5), "back in car D: shop-bought tier reapplies 2.5: " .. tostring(f("fCheatPowerIncrease")))
 world.slots[SLOT_ENGINE] = 0
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 2.5), "car D slot cleared after preview revert keeps bought tier 2.5: " .. tostring(f("fCheatPowerIncrease")))
-check(drift:get("car_name").text == "FR36  3/18", "car D row 3/18 after bought tier: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "FR36  3/24", "car D row 3/24 after bought tier: " .. tostring(drift:get("car_name").text))
 -- reset clears the shop-bought tier
 opt("reset_car").on_select(); tick(1); opt("reset_car").on_select(); tick(1)
-tick(40)
+tick(80)
 check(near(f("fCheatPowerIncrease"), 1.0), "car D reset clears bought tier -> stock 1.0: " .. tostring(f("fCheatPowerIncrease")))
 
 -- 14b. tiny slip (normal cornering noise, < 1 m) is dropped silently
@@ -1070,7 +1127,7 @@ do
         if tostring(h.title):find("DRIFT BANKED") ~= nil or tostring(h.title):find("DRIFT  +") ~= nil then bank_hint = true end
     end
     check(not bank_hint, "tiny slip shows no drift hint")
-    check(UI.__panel ~= nil and UI.__panel.visible == false, "tiny slip shows no drift HUD panel")
+    check(hudx("drift").visible == false, "tiny slip shows no drift HUD card")
     check(club:get("club_combo").text == "0 pts", "tiny slip leaves combo at 0 pts: " .. tostring(club:get("club_combo").text))
 end
 
@@ -1085,11 +1142,11 @@ world.speed = 5.0
 world.slip_deg = 19.0
 tick(100) -- 1.6 s at 19 deg
 check(club:get("club_combo").text == "0 pts", "19 deg slide does not count (needs >= 20): " .. tostring(club:get("club_combo").text))
-check(UI.__panel.visible == false, "no drift HUD panel below 20 deg")
+check(hudx("drift").visible == false, "no drift HUD card below 20 deg")
 world.slip_deg = 20.5
 tick(40) -- 0.64 s at 20.5 deg -> enters after 0.15 s hold and starts counting
-check(club:get("club_combo").text ~= "0 pts" or tostring(UI.__panel.value):find("PTS") ~= nil, "20.5 deg slide counts (panel=" .. tostring(UI.__panel.value) .. ", row=" .. tostring(club:get("club_combo").text) .. ")")
-check(UI.__panel.visible == true, "drift HUD panel shows at 20.5 deg")
+check(club:get("club_combo").text ~= "0 pts" or tostring(hudx("drift").value):find("PTS") ~= nil, "20.5 deg slide counts (card=" .. tostring(hudx("drift").value) .. ", row=" .. tostring(club:get("club_combo").text) .. ")")
+check(hudx("drift").visible == true, "drift HUD card shows at 20.5 deg")
 world.speed = 5.0 -- 18 km/h: slow drift
 world.slip_deg = 30.0
 tick(260) -- ~4.1 s at 5 m/s -> ~20 m slid
@@ -1097,13 +1154,13 @@ check(club:get("club_combo").text:find("pts") ~= nil and club:get("club_combo").
 check(club:get("club_combo").text:find("x1.5") ~= nil, "combo row shows x1.5 after 15 m: " .. tostring(club:get("club_combo").text))
 check(club:get("club_mult").text:find("x1.5") ~= nil, "multiplier row x1.5: " .. tostring(club:get("club_mult").text))
 check(storage["driftify_club_v1"] == nil, "combo not banked while still sliding")
-check(UI.__panel ~= nil and UI.__panel.visible == true, "drift HUD panel shown while sliding (ui_kit sprites)")
-check(tostring(UI.__panel.title):find("DRIFT") ~= nil, "drift HUD title: " .. tostring(UI.__panel.title))
-check(tostring(UI.__panel.value):find("PTS") ~= nil, "drift HUD value shows pts: " .. tostring(UI.__panel.value))
-check(tostring(UI.__panel.lines[1]):find("Slip 30 deg") ~= nil and tostring(UI.__panel.lines[1]):find("Angle x1.25") ~= nil, "drift HUD line 1 shows live slip angle + angle multiplier: " .. tostring(UI.__panel.lines[1]))
-check(tostring(UI.__panel.lines[2]):find("m slid") ~= nil and tostring(UI.__panel.lines[2]):find("Dist x1.5") ~= nil, "drift HUD line 2 shows distance/time + distance multiplier: " .. tostring(UI.__panel.lines[2]))
-check(tostring(UI.__panel.lines[3]):find("Next dist x") ~= nil and tostring(UI.__panel.lines[3]):find(" at ") ~= nil, "drift HUD line 3 shows next distance milestone: " .. tostring(UI.__panel.lines[3]))
-check(#hints == 0, "live drift HUD uses ui_kit sprites, no game hint box")
+check(hudx("drift").visible == true, "drift HUD card shown while sliding")
+check(tostring(hudx("drift").title):find("DRIFT") ~= nil, "drift HUD title: " .. tostring(hudx("drift").title))
+check(tostring(hudx("drift").value):find("PTS") ~= nil, "drift HUD value shows pts: " .. tostring(hudx("drift").value))
+check(tostring(hudx("drift").lines[1]):find("Slip 30 deg") ~= nil and tostring(hudx("drift").lines[1]):find("Angle x1.25") ~= nil, "drift HUD line 1 shows live slip angle + angle multiplier: " .. tostring(hudx("drift").lines[1]))
+check(tostring(hudx("drift").lines[2]):find("m slid") ~= nil and tostring(hudx("drift").lines[2]):find("Dist x1.5") ~= nil, "drift HUD line 2 shows distance/time + distance multiplier: " .. tostring(hudx("drift").lines[2]))
+check(tostring(hudx("drift").lines[3]):find("Next dist x") ~= nil and tostring(hudx("drift").lines[3]):find(" at ") ~= nil, "drift HUD line 3 shows next distance milestone: " .. tostring(hudx("drift").lines[3]))
+check(#hints == 0, "live drift HUD uses Direct2D card, no game hint box")
 world.speed = 0.0
 world.slip_deg = 0.0
 tick(140) -- 2.24 s after the slide ends -> banks and the 0.5 s Club UI sync runs
@@ -1118,11 +1175,11 @@ check(club:get("club_earned").text == "$0", "club earned row $0: " .. tostring(c
 check(club:get("club_next").text:find("Sideways Seedling") ~= nil, "next rank row mentions Sideways Seedling: " .. tostring(club:get("club_next").text))
 check(tostring(club:get("club_next").desc):find("clutch kick") ~= nil, "next rank row desc shows the next rank description: " .. tostring(club:get("club_next").desc))
 check(club:get("club_best").text ~= "0 pts", "best combo recorded: " .. tostring(club:get("club_best").text))
-check(UI.__panel.visible == true and tostring(UI.__panel.title):find("BANKED") ~= nil, "banked banner in drift HUD panel: " .. tostring(UI.__panel.title))
-check(tostring(UI.__panel.value):find("PTS") ~= nil, "banked banner shows points: " .. tostring(UI.__panel.value))
-check(tostring(UI.__panel.lines[1]):find("m slide") ~= nil and tostring(UI.__panel.lines[1]):find("x") ~= nil and tostring(UI.__panel.lines[1]):find("Peak") ~= nil, "bank banner shows length + multiplier + peak angle: " .. tostring(UI.__panel.lines[1]))
-check(tostring(UI.__panel.lines[2]):find("Avg") ~= nil, "bank banner shows average angle: " .. tostring(UI.__panel.lines[2]))
-check(#notices == 0 and #hints == 0, "no game HUD message or toast posted (ui_kit sprites only)")
+check(hudx("drift").visible == true and tostring(hudx("drift").title):find("BANKED") ~= nil, "banked banner in drift HUD card: " .. tostring(hudx("drift").title))
+check(tostring(hudx("drift").value):find("PTS") ~= nil, "banked banner shows points: " .. tostring(hudx("drift").value))
+check(tostring(hudx("drift").lines[1]):find("m slide") ~= nil and tostring(hudx("drift").lines[1]):find("x") ~= nil and tostring(hudx("drift").lines[1]):find("Peak") ~= nil, "bank banner shows length + multiplier + peak angle: " .. tostring(hudx("drift").lines[1]))
+check(tostring(hudx("drift").lines[2]):find("Avg") ~= nil, "bank banner shows average angle: " .. tostring(hudx("drift").lines[2]))
+check(#notices == 0 and #hints == 0, "no game HUD message or toast posted (Direct2D cards only)")
 -- longer slide -> bigger multiplier (x2.5 at 45 m) and multiple rank ups
 local wallet_before_long = wallet
 world.speed = 10.0
@@ -1211,7 +1268,7 @@ tick(1)
 check(opt("reset_car").badge == "Press again", "armed badge shown: " .. tostring(opt("reset_car").badge))
 tick(400) -- 6.4 s
 check(opt("reset_car").badge == "Free", "arm expires after 6 s and badge resets: " .. tostring(opt("reset_car").badge))
-check(UI.__panel.visible == false, "drift HUD panel hidden when not drifting / no banner")
+check(hudx("drift").visible == false, "drift HUD card hidden when not drifting / no banner")
 check(#hints == 0 and #notices == 0, "no game HUD message or toast was ever posted during the whole test")
 
 -- 18. donut / slow deep-angle circle slides keep the same combo (no reset)
@@ -1223,7 +1280,7 @@ world.slip_deg = 150.0 -- deep donut/spin angle: above the old 140 cap, below th
 tick(150)              -- 2.4 s -> ~4.8 m slid
 check(storage["driftify_club_v1"].points == club_pts_before, "slow deep-angle donut does not bank mid-slide")
 check(club:get("club_combo").text ~= "0 pts", "slow 150 deg donut keeps building the combo: " .. tostring(club:get("club_combo").text))
-check(UI.__panel.visible == true and tostring(UI.__panel.lines[2]):find("m slid") ~= nil, "donut HUD shows slid distance: " .. tostring(UI.__panel.lines[2]))
+check(hudx("drift").visible == true and tostring(hudx("drift").lines[2]):find("m slid") ~= nil, "donut HUD shows slid distance: " .. tostring(hudx("drift").lines[2]))
 -- a short straight moment inside the circle (slip < 20 for 0.48 s) does not reset it either
 world.slip_deg = 0.0
 tick(30) -- 0.48 s < 0.6 s bank hold
@@ -1274,7 +1331,7 @@ UI.__opened[page] = true
 make_car("vehG", "0xFR36", "GGG777")
 use_car("vehG")
 tick(3)
-check(drift:get("car_name").text == "FR36  0/18", "fresh same-model car G has 0 tiers: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "FR36  0/24", "fresh same-model car G has 0 tiers: " .. tostring(drift:get("car_name").text))
 check(near(f("fTractionBias"), 0.5, 1e-6), "fresh same-model car G starts stock 0.50: " .. tostring(f("fTractionBias")))
 check(near(fg_slider.value, 0.50, 1e-6), "slider shows 0.50 for car G: " .. tostring(fg_slider.value))
 fg_slider.on_change(0.73)
@@ -1349,6 +1406,23 @@ world.speed = 4.0
 world.rpm = 2500.0
 dtick(2)
 check(world.gear == 1 and world.gear_max == 1 and world.gear_min == 1 and DRIVE.locked == true, "Auto takes over again once moving forward: max=" .. tostring(world.gear_max))
+
+-- Low-revving car: the engine's rev limiter sits below the configured 6600
+-- upshift RPM (e.g. a V8 that plateaus at ~5600). Auto must still upshift
+-- once the revs plateau instead of bouncing on the limiter in gear 1.
+world.gear = 1
+world.speed = 8.0
+world.rpm = 5600.0
+dtick(2)
+for i = 1, 60 do
+    if i <= 4 then
+        world.rpm = 4200.0 + i * 350.0
+    else
+        world.rpm = 5600.0
+    end
+    dtick(1)
+end
+check(DRIVE.gear >= 2 and world.gear >= 2, "Auto upshifts when a low rev limiter plateaus below up_rpm: gear=" .. tostring(world.gear) .. " drv=" .. tostring(DRIVE.gear))
 
 -- Manual mode on car G
 UI.__opened[page] = true
@@ -1470,10 +1544,10 @@ check(world.gear == 4 and world.gear_max == 5 and world.gear_min == 0, "Stock mo
 UI.__opened[page] = true
 dtick(1)
 
--- Per-car: car A has Take-Off and no explicit mode -> defaults to Driftify Auto
+-- Per-car: car A has Drift Kit T2+ and no explicit mode -> defaults to Driftify Auto
 use_car("vehA")
 dtick(2)
-check(DRIVE.mkey == "0xFR36|AAA111" and DRIVE.mode == 1, "Take-Off car A defaults to Driftify Auto: mode=" .. tostring(DRIVE.mode))
+check(DRIVE.mkey == "0xFR36|AAA111" and DRIVE.mode == 1, "Drift Kit T2+ car A defaults to Driftify Auto: mode=" .. tostring(DRIVE.mode))
 check(mode_row.index == 2, "Transmission row shows Driftify Auto for car A: " .. tostring(mode_row.index))
 check(storage["driftify_car_tiers_v2"].drive_modes["0xFR36|AAA111"] == nil, "car A uses the default (no explicit drive mode saved)")
 check(cars["vehG"].gear_max == 5 and cars["vehG"].gear_min == 0, "leaving car G restored its stock gear range: max=" .. tostring(cars["vehG"].gear_max))
@@ -1502,50 +1576,47 @@ check(DRIVE.mode == 0 and world.gear_max == 5 and world.gear_min == 0, "reset re
 check(mode_row.index == 1, "Transmission row returns to Stock after reset: " .. tostring(mode_row.index))
 
 -- 22. Always-on speedometer HUD in a vehicle (speed, gear, transmission mode, drivetrain layout)
-local speedo = UI.__panels[2]
-check(speedo ~= nil and speedo.title == "SPEED", "speedometer panel is the second UI.panel HUD piece")
-check(UI.__panel == UI.__panels[1], "legacy HUD panel reference still points at the drift panel")
 check(DRIVE.layout_of(0.0) == "RWD" and DRIVE.layout_of(0.5) == "AWD" and DRIVE.layout_of(0.95) == "FWD", "drivetrain layout mapping: RWD <= 0.1, AWD, FWD >= 0.9")
 UI.__opened[page] = false -- speedometer skips native updates while the F5 page is open (ui_kit hides HUD panels)
 use_car("vehG")
 dtick(2)
 dtick(1)
-check(speedo.visible == true, "speedometer visible while in a car")
+check(hudx("speed").visible == true, "speedometer visible while in a car")
 make_car("vehS", "0xFR36", "SSS999")
 use_car("vehS")
 world.speed = 26.8224 -- 60 mph
 world.gear = 3
 dtick(2)
 dtick(1)
-check(speedo.visible == true, "speedometer visible in new car")
-check(speedo.value == "60 MPH", "speedometer shows 60 MPH: " .. tostring(speedo.value))
-check(speedo.lines[1] == "Gear 3", "speedometer line 1 shows gear: " .. tostring(speedo.lines[1]))
-check(speedo.lines[2] == "Stock | AWD", "speedometer line 2 shows mode + stock AWD layout: " .. tostring(speedo.lines[2]))
+check(hudx("speed").visible == true, "speedometer visible in new car")
+check(hudx("speed").value == "60 MPH", "speedometer shows 60 MPH: " .. tostring(hudx("speed").value))
+check(hudx("speed").lines[1] == "Gear 3", "speedometer line 1 shows gear: " .. tostring(hudx("speed").lines[1]))
+check(hudx("speed").lines[2] == "Stock | AWD", "speedometer line 2 shows mode + stock AWD layout: " .. tostring(hudx("speed").lines[2]))
 mode_row.on_change("Manual", 3)
 dtick(1)
 dtick(1)
-check(speedo.lines[2] == "Manual | AWD", "speedometer shows Manual + AWD: " .. tostring(speedo.lines[2]))
+check(hudx("speed").lines[2] == "Manual | AWD", "speedometer shows Manual + AWD: " .. tostring(hudx("speed").lines[2]))
 DRIVE.layout = DRIVE.layout_of(0.0)
 HUD.speed_val = ""
 dtick(1)
-check(speedo.lines[2] == "Manual | RWD", "speedometer shows RWD layout: " .. tostring(speedo.lines[2]))
+check(hudx("speed").lines[2] == "Manual | RWD", "speedometer shows RWD layout: " .. tostring(hudx("speed").lines[2]))
 DRIVE.layout = DRIVE.layout_of(0.5)
 dtick(1)
-check(speedo.lines[2] == "Manual | AWD", "speedometer shows AWD layout: " .. tostring(speedo.lines[2]))
+check(hudx("speed").lines[2] == "Manual | AWD", "speedometer shows AWD layout: " .. tostring(hudx("speed").lines[2]))
 DRIVE.layout = DRIVE.layout_of(0.95)
 dtick(1)
-check(speedo.lines[2] == "Manual | FWD", "speedometer shows FWD layout: " .. tostring(speedo.lines[2]))
+check(hudx("speed").lines[2] == "Manual | FWD", "speedometer shows FWD layout: " .. tostring(hudx("speed").lines[2]))
 world.gear = 0
 dtick(1)
 dtick(1)
-check(speedo.lines[1] == "Gear R", "reverse gear shown as Gear R: " .. tostring(speedo.lines[1]))
+check(hudx("speed").lines[1] == "Gear R", "reverse gear shown as Gear R: " .. tostring(hudx("speed").lines[1]))
 on_foot()
 tick(2)
-check(speedo.visible == false, "speedometer hidden on foot")
+check(hudx("speed").visible == false, "speedometer hidden on foot")
 use_car("vehS")
 dtick(2)
 dtick(1)
-check(speedo.visible == true, "speedometer returns when back in a car")
+check(hudx("speed").visible == true, "speedometer returns when back in a car")
 
 -- 23. Car-entry fast path: same instance + same profile skips the handling sweep
 make_car("vehT", "0xFR36", "TTT555")
@@ -1591,11 +1662,10 @@ check(CFG.speed_unit == 1 and opt("speed_units").badge == "KM/H", "speedometer u
 world.speed = 26.8224
 world.gear = 2
 dtick(2)
-local spd2 = UI.__panels[2]
-check(spd2.value == "97 KM/H", "speedometer shows KM/H: " .. tostring(spd2.value))
+check(hudx("speed").value == "97 KM/H", "speedometer shows KM/H: " .. tostring(hudx("speed").value))
 opt("speed_units").on_select()
 dtick(1)
-check(CFG.speed_unit == 0 and spd2.value == "60 MPH", "speedometer back to MPH: " .. tostring(spd2.value))
+check(CFG.speed_unit == 0 and hudx("speed").value == "60 MPH", "speedometer back to MPH: " .. tostring(hudx("speed").value))
 
 -- 25. Per-car Driftify Auto shift RPM sliders
 make_car("vehR", "0xFR36", "RRR666")
@@ -1622,17 +1692,17 @@ check(world.gear == 1, "custom 2400 downshift threshold shifts down: gear=" .. t
 
 -- 26. Speedometer HUD toggle (Options > Speedometer HUD)
 check(CFG.speedo == true and opt("speedo").value == true, "Speedometer HUD defaults ON")
-check(spd2.visible == true, "speedometer panel visible before toggle off")
+check(hudx("speed").visible == true, "speedometer visible before toggle off")
 opt("speedo").on_change(false)
 dtick(1)
 check(CFG.speedo == false and storage["driftify_cfg_v2"].speedo == false, "Speedometer HUD toggle saves false")
-check(spd2.visible == false and HUD.speed_shown == false, "speedometer panel hidden when toggle is OFF")
+check(hudx("speed").visible == false and HUD.speed_shown == false, "speedometer hidden when toggle is OFF")
 dtick(5)
-check(spd2.visible == false, "speedometer stays hidden across ticks while OFF")
+check(hudx("speed").visible == false, "speedometer stays hidden across ticks while OFF")
 opt("speedo").on_change(true)
 dtick(1)
 check(CFG.speedo == true and storage["driftify_cfg_v2"].speedo == true, "Speedometer HUD toggle saves true")
-check(spd2.visible == true and spd2.value == "18 MPH", "speedometer visible again after toggle ON: " .. tostring(spd2.value))
+check(hudx("speed").visible == true and hudx("speed").value == "18 MPH", "speedometer visible again after toggle ON: " .. tostring(hudx("speed").value))
 
 -- 27. Custom drivetrain master toggle (Options > Custom drivetrain)
 check(CFG.drive_enabled == true and opt("drive_enabled").value == true, "Custom drivetrain defaults ON")
@@ -1645,7 +1715,7 @@ world.rpm = 7000.0
 dtick(10)
 check(world.gear == 1, "Custom drivetrain OFF: no Driftify upshift at 7000 rpm: " .. tostring(world.gear))
 check(tostring(trow("trans_gear").text):find("(off)", 1, true) ~= nil, "Transmission row shows (off): " .. tostring(trow("trans_gear").text))
-local spd_l2 = tostring(spd2.lines and spd2.lines[2] or "")
+local spd_l2 = tostring(hudx("speed").lines[2] or "")
 check(spd_l2:find("Stock", 1, true) ~= nil and spd_l2:find("| ?", 1, true) == nil, "speedometer shows Stock + layout while custom drivetrain is OFF: " .. spd_l2)
 opt("drive_enabled").on_change(true)
 check(CFG.drive_enabled == true and storage["driftify_cfg_v2"].drive_enabled == true, "Custom drivetrain toggle saves true")
@@ -1665,7 +1735,7 @@ world.gear = 2
 world.rpm = 7000.0
 dtick(10)
 check(world.gear == 2, "Kerosene active: Driftify does not shift the gearbox: " .. tostring(world.gear))
-local spd_l2k = tostring(spd2.lines and spd2.lines[2] or "")
+local spd_l2k = tostring(hudx("speed").lines[2] or "")
 check(spd_l2k:find("Stock", 1, true) ~= nil, "speedometer shows Stock while Kerosene owns the gearbox: " .. spd_l2k)
 check(tostring(trow("trans_gear").text):find("(Kerosene)", 1, true) ~= nil, "Transmission row shows (Kerosene): " .. tostring(trow("trans_gear").text))
 vise.__kero = { p = 1, e = 0 }
@@ -1702,6 +1772,7 @@ DRIVE.kero_refresh()
 function test_assist29()
     UI.__opened[page] = false
     wallet = 1000000
+    CFG.wallet_cache = wallet
     local AV = {}
     local function reset_ctrl()
         CTRL_IN.steer, CTRL_IN.throttle, CTRL_IN.brake, CTRL_IN.handbrake = 0.0, 0.0, 0.0, 0.0
@@ -1902,6 +1973,49 @@ test_assist29()
 
 -- 32. Drivetrain swap: one-time $5,000 unlock, then per-car cycle RWD -> AWD -> FWD
 --     through the real drive bias (0.0 / 0.5 / 1.0), with live stats/layout.
+function test_new_upgrades()
+    wallet = 100000
+    CFG.wallet_cache = wallet
+    make_car("vehN", "0xFR36", "NNN999")
+    use_car("vehN")
+    tick(2)
+    UI.__opened[page] = true
+    check(handling:get("brake_force") ~= nil and handling:get("chassis") ~= nil, "Handling tab has Brake Force and Reinforced Chassis rows")
+    -- Take-Off alone (no Drift Kit T2+) no longer switches the gearbox to Driftify Auto.
+    local n_fd_before = tostring(handling:get("final_drive").badge)
+    check(string.sub(n_fd_before, 1, 5) == "T0/3 ", "final_drive badge T0: " .. n_fd_before)
+    handling:get("final_drive").on_select()
+    tick(2)
+    check(CUR_TIERS.final_drive == 1, "Take-Off T1 bought on car N: " .. tostring(CUR_TIERS.final_drive))
+    check(DRIVE.mode == 0 and mode_row.index == 1, "Take-Off alone keeps Stock Auto (no Driftify Auto): mode=" .. tostring(DRIVE.mode) .. " row=" .. tostring(mode_row.index))
+    check(world.gear_max == 5 and world.gear_min == 0, "Take-Off alone leaves the gear range stock: max=" .. tostring(world.gear_max) .. " min=" .. tostring(world.gear_min))
+    check(near(f("fInitialDriveMaxFlatVel"), 69.63 * 1.15), "Take-Off T1 alone raises max flat vel x1.15: " .. tostring(f("fInitialDriveMaxFlatVel")))
+    check(near(f("fFinalDriveRatio"), 3.5 * 1.15), "Take-Off T1 alone shortens final drive x1.15: " .. tostring(f("fFinalDriveRatio")))
+    -- Brake Force and Reinforced Chassis are unconditional handling writes.
+    handling:get("brake_force").on_select(); tick(1)
+    check(near(f("fBrakeForce"), 1.0 * 1.15), "brake_force T1 -> fBrakeForce x1.15: " .. tostring(f("fBrakeForce")))
+    handling:get("brake_force").on_select(); tick(1)
+    check(near(f("fBrakeForce"), 1.0 * 1.30), "brake_force T2 -> fBrakeForce x1.30: " .. tostring(f("fBrakeForce")))
+    handling:get("brake_force").on_select(); tick(1)
+    check(near(f("fBrakeForce"), 1.0 * 1.50), "brake_force T3 -> fBrakeForce x1.50: " .. tostring(f("fBrakeForce")))
+    check(handling:get("brake_force").badge == "MAX", "brake_force badge MAX: " .. tostring(handling:get("brake_force").badge))
+    handling:get("chassis").on_select(); tick(1)
+    check(near(f("fDeformationScale"), 1.0 * 0.75), "chassis T1 -> fDeformationScale x0.75: " .. tostring(f("fDeformationScale")))
+    handling:get("chassis").on_select(); tick(1)
+    check(near(f("fDeformationScale"), 1.0 * 0.50), "chassis T2 -> fDeformationScale x0.50: " .. tostring(f("fDeformationScale")))
+    handling:get("chassis").on_select(); tick(1)
+    check(near(f("fDeformationScale"), 1.0 * 0.25), "chassis T3 -> fDeformationScale x0.25: " .. tostring(f("fDeformationScale")))
+    check(handling:get("chassis").badge == "MAX", "chassis badge MAX: " .. tostring(handling:get("chassis").badge))
+    -- Reset restores stock brakes, deformation, final drive and max flat vel.
+    UI.__opened[page] = true
+    opt("reset_car").on_select(); tick(1); opt("reset_car").on_select(); tick(1)
+    check(near(f("fBrakeForce"), 1.0), "reset restores stock fBrakeForce: " .. tostring(f("fBrakeForce")))
+    check(near(f("fDeformationScale"), 1.0), "reset restores stock fDeformationScale: " .. tostring(f("fDeformationScale")))
+    check(near(f("fFinalDriveRatio"), 3.5), "reset restores stock final drive: " .. tostring(f("fFinalDriveRatio")))
+    check(near(f("fInitialDriveMaxFlatVel"), 69.63), "reset restores stock max flat vel: " .. tostring(f("fInitialDriveMaxFlatVel")))
+    UI.__opened[page] = false
+end
+
 function test_drivetrain_swap()
     local dtm = drift:get("drivetrain_menu").menu
     local unlock_dt = dtm:get("drivetrain_unlock")
@@ -1915,6 +2029,7 @@ function test_drivetrain_swap()
     check(CFG.drivetrain_unlocked == false and unlock_dt.hidden == false and layout_dt.hidden == true, "Drivetrain locked by default")
     -- RWD car for the cycle
     wallet = 100000
+    CFG.wallet_cache = wallet
     make_car("vehR", "0xRWDONLY", "RRR000")
     use_car("vehR")
     tick(2)
@@ -1927,12 +2042,14 @@ function test_drivetrain_swap()
     check(drift:get("status").text:find("locked") ~= nil, "locked layout status: " .. tostring(drift:get("status").text))
     -- unlock refused without enough cash
     wallet = 100
+    CFG.wallet_cache = wallet
     unlock_dt.on_select()
     tick(1)
     check(CFG.drivetrain_unlocked == false and storage["driftify_cfg_v2"].drivetrain_unlocked ~= true, "Drivetrain unlock refused without enough cash")
     check(wallet == 100, "refused drivetrain unlock leaves wallet 100: " .. tostring(wallet))
     -- unlock success
     wallet = 6000
+    CFG.wallet_cache = wallet
     unlock_dt.on_select()
     tick(1)
     check(CFG.drivetrain_unlocked == true and storage["driftify_cfg_v2"].drivetrain_unlocked == true, "Drivetrain unlocked flag saved")
@@ -1986,6 +2103,7 @@ function test_drivetrain_swap()
     check(found, "apply log shows bias=0.50 for AWD")
 end
 test_drivetrain_swap()
+test_new_upgrades()
 
 print(string.format("\nRESULT failures=%d", failures))
 if failures > 0 then error("test failures") end

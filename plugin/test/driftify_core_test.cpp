@@ -504,6 +504,29 @@ int main(int argc, char** argv)
         check(std::fabs(pct - 16.0f) < 1e-5f, "C01+0x460 = 16");
     }
 
+    // 6b. batched get_many / set_many RPCs
+    {
+        const std::string fs1 = std::to_string(joaat("fInitialDriveMaxFlatVel")) + "," +
+                                std::to_string(joaat("fDriveBiasFront"));
+        check(Rpc::call("{\"id\":40,\"op\":\"get_many\",\"h\":\"" + h + "\",\"fs\":\"" + fs1 + "\"}", res) &&
+                  has(res, "\"ok\":1") && has(res, "\"vs\":[90.3,0"),
+              "get_many returns [max flat vel, drive bias] = [90.3, 0]");
+        const std::string fs2 = std::to_string(joaat("fDriveBiasFront")) + "," +
+                                std::to_string(joaat("fLowSpeedTractionLossMult"));
+        check(Rpc::call("{\"id\":41,\"op\":\"set_many\",\"h\":\"" + h + "\",\"fs\":\"" + fs2 +
+                            "\",\"vs\":\"0.5,0.25\"}",
+                        res) &&
+                  has(res, "\"ok\":1") && has(res, "\"vs\":[0.5,0.25"),
+              "set_many writes bias 0.5 and low-speed loss 0.25");
+        check(Rpc::call("{\"id\":42,\"op\":\"braw\",\"h\":\"" + h + "\",\"o\":100}", res) &&
+                  has(res, "\"v\":1") &&
+                  Rpc::call("{\"id\":43,\"op\":\"braw\",\"h\":\"" + h + "\",\"o\":104}", res) &&
+                  has(res, "\"v\":1") &&
+                  Rpc::call("{\"id\":44,\"op\":\"braw\",\"h\":\"" + h + "\",\"o\":264}", res) &&
+                  has(res, "\"v\":0.25"),
+              "set_many wrote brake block +0x64/+0x68 = 1/1 and +0x108 = 0.25");
+    }
+
     // 7. gear telemetry
     check(Rpc::call("{\"id\":20,\"op\":\"gear\",\"h\":\"" + h + "\"}", res) &&
               has(res, "\"g\":2") && has(res, "\"c\":6"),

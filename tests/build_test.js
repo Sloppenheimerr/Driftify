@@ -18,8 +18,16 @@ const tail = harness.split('-- @@TAIL_START@@')[1];
 if (!tail) throw new Error('no tail marker');
 
 let uiBody = ui.replace(/return UI\s*$/, '');
-let driftBody = drift.replace('local UI = require("ui_kit")', '-- UI provided by the test harness (mock)');
-if (driftBody === drift) throw new Error('require line not found in driftify');
+// The real script carries its own Direct2D menu layer between the
+// @@D2D_UI_BEGIN@@ / @@D2D_UI_END@@ markers and no longer requires ui_kit at
+// all. Offline tests strip that block so the mock ui_kit inlined above (as
+// `UI`) serves the page/menu/rows/input API the script's logic still calls.
+let driftBody = drift;
+const d2dBegin = driftBody.indexOf('-- @@D2D_UI_BEGIN@@');
+const d2dEnd = driftBody.indexOf('-- @@D2D_UI_END@@');
+if (d2dBegin < 0 || d2dEnd < d2dBegin) throw new Error('D2D UI markers not found in driftify');
+driftBody = driftBody.slice(0, d2dBegin) + '-- Direct2D UI layer provided by the test harness (mock UI)\n' +
+  driftBody.slice(d2dEnd + '-- @@D2D_UI_END@@'.length);
 
 const combined = head + '\n' + uiBody + '\n' + driftBody + '\n' + tail;
 const outName = harnessName.replace('.luau', '_combined.luau');

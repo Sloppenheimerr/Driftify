@@ -1,7 +1,7 @@
 --!strict
--- driftify.luau v0.0.1 (VISE / GTA VI 1.0.2.1)
--- Per-car tiered Drift & Handling upgrades, native ui_kit GUI, live car stats,
--- editable prices, and debug probes.
+-- driftify.luau v0.2.0 (VISE / GTA VI 1.0.2.1)
+-- Per-car tiered Drift & Handling upgrades, Direct2D side-menu GUI, live car
+-- stats, editable prices, and debug probes.
 --
 -- Open: F5 (or LB + D-Pad Right)
 --
@@ -11,14 +11,1037 @@
 -- the tuned car keeps its own handling copy after you leave; OFF restores stock
 -- values on exit. Drift Club earns points and cash bonuses for sliding. The
 -- in-game mod shop page is injected from packages\driftify\modshop\driftify.modshop.json;
--- this script supplies its text labels. The F5 page is kept inside the game's
--- 360 script-sprites-per-frame budget (ui_kit draws one sprite per letter).
+-- this script supplies its text labels. The F5 menu is drawn as a Direct2D side
+-- panel by driftify-core.asi (no ui_kit page/sprites); the two driving HUD
+-- panels still use ui_kit until the Direct2D drift meter replaces them.
 --
 -- Runs on stock VISE 1.2.x: handling memory access comes from the packaged
 -- native plugin packages\driftify\plugins\driftify-core.asi (synchronous RPC
 -- over VISE host events); vise_core.dll is not patched.
 
-local UI = require("ui_kit")
+-- The F5 menu and the driving HUD (drift meter + speedometer) are all drawn by
+-- driftify-core.asi with Direct2D + DirectWrite in click-through layered overlay
+-- windows; this script no longer requires VISE ui_kit at all. The menu view-model
+-- goes over the "driftify:ui" host event, the HUD cards over "driftify:hud".
+
+-- @@D2D_UI_BEGIN@@
+-- Direct2D side-menu + input layer ------------------------------------------
+-- The F5 menu is drawn by driftify-core.asi with Direct2D + DirectWrite as a
+-- click-through side panel over the game window. This layer keeps the small
+-- widget API driftify.luau already uses (page / menu / rows / keyboard) and
+-- handles the menu navigation itself; each tick the current screen is sent to
+-- the plugin as a view-model on the "driftify:ui" host event.
+local UI: any = {}
+UI.input = {}
+
+-- Keep the menu layer's state out of the top-level chunk: the game script is
+-- already close to Luau's 200-register limit, so everything below lives in a
+-- nested scope. Only `UI` (and `UI.input`) stay top-level.
+do
+local d2d_stack: { any } = {}
+local d2d_blocking = false
+local d2d_device = "keyboard"
+local d2d_tick_id = 0
+local d2d_held: { [string]: number } = {}
+local d2d_next_repeat: { [string]: number } = {}
+local d2d_pressed: { [string]: boolean } = {}
+local d2d_native_cache: { [number]: boolean } = {}
+local d2d_native_tick = -1
+
+local D2D_ACTIONS = { "up", "down", "left", "right", "accept", "back", "alt", "extra", "tab_left", "tab_right" }
+local D2D_REPEATS: { [string]: boolean } = { up = true, down = true, left = true, right = true }
+local D2D_KEYS: { [string]: { string } } = {
+    up = { "UP" }, down = { "DOWN" }, left = { "LEFT" }, right = { "RIGHT" },
+    accept = { "RETURN" }, back = { "BACK" }, alt = { "SPACE" }, extra = { "F" },
+    tab_left = { "Q" }, tab_right = { "E" },
+}
+local D2D_PAD: { [string]: { string } } = {
+    up = { "DPAD_UP" }, down = { "DPAD_DOWN" }, left = { "DPAD_LEFT" }, right = { "DPAD_RIGHT" },
+    accept = { "A" }, back = { "B" }, alt = { "X" }, extra = { "Y" }, tab_left = { "LB" }, tab_right = { "RB" },
+}
+-- Game control-action families per menu action (game menu / script pad / frontend).
+local D2D_READ: { [string]: { number } } = {
+    up = { 0x911CB09E, 0x0DC15ADD, 0x6319DB71 },
+    down = { 0x4403F97F, 0xB1DA5574, 0x05CA7C52 },
+    left = { 0xAD7FCC5B, 0x1AF81D9E, 0xA65EBAB4 },
+    right = { 0x65F9EC5B, 0x82A9B758, 0xDEB34313 },
+    accept = { 0x43DBF61F, 0x37933367, 0xC7B5340A },
+    back = { 0x308588E6, 0x22A3B800, 0x156F7119 },
+    alt = { 0xFBD7B3E6, 0xA4DB0458, 0x6DB8C62F },
+    extra = { 0xD596CFB0, 0x771D6E13, 0x7C0162C0 },
+    tab_left = { 0xCBD5B26E, 0xE624C062, 0xE885EF16 },
+    tab_right = { 0x110AD1D2, 0x91E9231C, 0x17BEC168 },
+}
+-- Gameplay action blocking while the side menu is open is done once, by
+-- driftify.luau's block_game_controls() (MENU_BLOCK_HASHES); the duplicate
+-- per-tick list that ui_kit forced earlier is gone.
+
+-- ---- input ----------------------------------------------------------------
+
+local function d2d_game_held(hash: number): boolean
+    if d2d_native_tick ~= d2d_tick_id then
+        table.clear(d2d_native_cache)
+        d2d_native_tick = d2d_tick_id
+    end
+    local v = d2d_native_cache[hash]
+    if v ~= nil then
+        return v
+    end
+    local nav = (vise :: any).native
+    local out = false
+    if type(nav) == "table" and type(nav.available) == "function" and nav.available() then
+        local ok, r = pcall(nav.call, "PAD::IS_CONTROL_PRESSED", "i32,u32->b", 0, hash)
+        out = ok and r == true
+    end
+    d2d_native_cache[hash] = out
+    return out
+end
+
+local function d2d_action_down(action: string): boolean
+    local inp = (vise :: any).input
+    -- Keyboard first: the keyboard-to-pad mapper also presses pad buttons.
+    for _, k in ipairs(D2D_KEYS[action]) do
+        if type(inp) == "table" and type(inp.is_down) == "function" then
+            local ok, down = pcall(inp.is_down, k)
+            if ok and down == true then
+                d2d_device = "keyboard"
+                return true
+            end
+        end
+    end
+    for _, h in ipairs(D2D_READ[action]) do
+        if d2d_game_held(h) then
+            d2d_device = "pad"
+            return true
+        end
+    end
+    if type(inp) == "table" and type(inp.pad_is_down) == "function" then
+        for _, b in ipairs(D2D_PAD[action]) do
+            local ok, down = pcall(inp.pad_is_down, b)
+            if ok and down == true then
+                d2d_device = "pad"
+                return true
+            end
+        end
+        if (action == "up" or action == "down" or action == "left" or action == "right")
+            and type(inp.pad_axis) == "function" then
+            local okx, lx = pcall(inp.pad_axis, "LX")
+            local oky, ly = pcall(inp.pad_axis, "LY")
+            lx = if okx and type(lx) == "number" then lx else 0
+            ly = if oky and type(ly) == "number" then ly else 0
+            if (action == "up" and ly > 0.6) or (action == "down" and ly < -0.6)
+                or (action == "left" and lx < -0.6) or (action == "right" and lx > 0.6) then
+                d2d_device = "pad"
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function d2d_poll(dt: number)
+    table.clear(d2d_pressed)
+    for _, action in ipairs(D2D_ACTIONS) do
+        local down = d2d_action_down(action)
+        if down then
+            local t = d2d_held[action]
+            if t == nil then
+                d2d_held[action] = 0.0
+                d2d_pressed[action] = true
+                d2d_next_repeat[action] = 0.38
+            else
+                t += dt
+                d2d_held[action] = t
+                if D2D_REPEATS[action] and t >= d2d_next_repeat[action] then
+                    d2d_pressed[action] = true
+                    d2d_next_repeat[action] = t + (if t > 1.6 then 0.045 else 0.085)
+                end
+            end
+        else
+            d2d_held[action] = nil
+            d2d_next_repeat[action] = nil
+        end
+    end
+end
+
+-- Takes what is held now as already pressed (a screen that just opened must not
+-- see the press that opened it, nor repeat a held direction until let go).
+local function d2d_settle()
+    d2d_poll(0.0)
+    table.clear(d2d_pressed)
+    for action in pairs(d2d_held) do
+        d2d_next_repeat[action] = math.huge
+    end
+end
+
+-- ---- rebindable open-key combo (was ui_kit Input.combo) -------------------
+
+-- Menu button family -> the game control-action read it maps to (for the raw
+-- pad-combo read; thumbsticks LS/RS fall back to vise.input.pad_is_down).
+local D2D_RAW: { [string]: string } = {
+    DPAD_UP = "up", DPAD_DOWN = "down", DPAD_LEFT = "left", DPAD_RIGHT = "right",
+    A = "accept", B = "back", X = "alt", Y = "extra", LB = "tab_left", RB = "tab_right",
+}
+
+local d2d_toggles: { [string]: boolean } = {}
+
+function UI.input.combo(id: string, key: string?, pad: { string }?): boolean
+    local down = false
+    local inp = (vise :: any).input
+    if key ~= nil and type(inp) == "table" and type(inp.is_down) == "function" then
+        local ok, held = pcall(inp.is_down, key)
+        if ok and held == true then
+            down = true
+            d2d_device = "keyboard"
+        end
+    end
+    if not down and pad ~= nil and #pad > 0 then
+        local all = true
+        for _, b in ipairs(pad) do
+            local raw_action = D2D_RAW[b]
+            local held = false
+            if raw_action ~= nil then
+                for _, h in ipairs(D2D_READ[raw_action]) do
+                    if d2d_game_held(h) then
+                        held = true
+                        break
+                    end
+                end
+            end
+            if not held and type(inp) == "table" and type(inp.pad_is_down) == "function" then
+                local ok, ph = pcall(inp.pad_is_down, b)
+                held = ok and ph == true
+            end
+            if not held then
+                all = false
+                break
+            end
+        end
+        if all then
+            down = true
+            d2d_device = "pad"
+        end
+    end
+    local was = d2d_toggles[id] == true
+    d2d_toggles[id] = down
+    return down and not was
+end
+
+-- Hints-only binding (kept for compatibility); the D2D cards show their own hints.
+function UI.input.bind(_action: string, _keys: any, _pad: any, _key_name: any, _pad_name: any)
+end
+
+-- True while the side menu (page / submenu / keypad) has the controls.
+function UI.busy(): boolean
+    return #d2d_stack > 0
+end
+
+-- ---- rows & screens -------------------------------------------------------
+
+local function d2d_clone(t: any): any
+    local r = {}
+    for k, v in pairs(t or {}) do
+        r[k] = v
+    end
+    return r
+end
+
+function UI.action(label: string, fn: any, opts: any): any
+    local r = d2d_clone(opts)
+    r.kind, r.label, r.on_select = "action", tostring(label or ""), fn
+    return r
+end
+
+function UI.toggle(label: string, value: boolean?, on_change: any, opts: any): any
+    local r = d2d_clone(opts)
+    r.kind, r.label, r.value, r.on_change = "toggle", tostring(label or ""), value == true, on_change
+    return r
+end
+
+function UI.slider(label: string, o: any, on_change: any): any
+    local r = d2d_clone(o)
+    r.kind, r.label, r.on_change = "slider", tostring(label or ""), on_change or r.on_change
+    r.min = r.min or 0
+    r.max = r.max or 1
+    if not (type(r.step) == "number" and r.step > 0) then
+        r.step = (r.max - r.min) / 10
+    end
+    r.value = math.clamp(r.value or r.min, r.min, r.max)
+    return r
+end
+
+function UI.choice(label: string, options: { string }, index: number?, on_change: any, opts: any): any
+    local r = d2d_clone(opts)
+    r.kind, r.label, r.on_change = "choice", tostring(label or ""), on_change
+    r.options = options or {}
+    local idx = if type(index) == "number" and index == index then math.floor(index) else 1
+    r.index = math.clamp(idx, 1, math.max(1, #r.options))
+    return r
+end
+
+function UI.submenu(label: string, menu: any, opts: any): any
+    local r = d2d_clone(opts)
+    r.kind, r.label, r.menu = "submenu", tostring(label or ""), menu
+    return r
+end
+
+function UI.header(label: string): any
+    return { kind = "header", label = tostring(label or "") }
+end
+
+function UI.info(label: string, text: string?, opts: any): any
+    local r = d2d_clone(opts)
+    r.kind, r.label, r.text = "info", tostring(label or ""), text
+    return r
+end
+
+local function d2d_selectable(r: any): boolean
+    return r ~= nil and not r.hidden and r.kind ~= "header" and r.kind ~= "info"
+end
+
+local D2DList = {}
+D2DList.__index = D2DList
+
+local function d2d_fix_selection(list: any, dir: number)
+    local n = #list.rows
+    if n == 0 then
+        list.selected = 1
+        return
+    end
+    list.selected = math.clamp(list.selected or 1, 1, n)
+    for _ = 1, n do
+        if d2d_selectable(list.rows[list.selected]) then
+            return
+        end
+        list.selected += dir
+        if list.selected > n then
+            list.selected = 1
+        elseif list.selected < 1 then
+            list.selected = n
+        end
+    end
+end
+
+local function d2d_list(rows: any, title: string): any
+    local l = setmetatable({ rows = rows or {}, selected = 1, first = 1, title = title }, D2DList)
+    d2d_fix_selection(l, 1)
+    return l
+end
+
+function D2DList:get(id: any): any
+    if type(id) == "number" then
+        return self.rows[id]
+    end
+    for _, r in ipairs(self.rows) do
+        if r.id == id then
+            return r
+        end
+    end
+    return nil
+end
+
+function D2DList:value(id: any): any
+    local r = self:get(id)
+    if r == nil then
+        return nil
+    end
+    if r.kind == "choice" then
+        return r.options[r.index], r.index
+    end
+    return r.value
+end
+
+function D2DList:set_value(id: any, v: any)
+    local r = self:get(id)
+    if r == nil then
+        return
+    end
+    if r.kind == "choice" then
+        if type(v) == "number" then
+            r.index = math.clamp(math.floor(v), 1, math.max(1, #r.options))
+        else
+            r.index = table.find(r.options, v) or r.index
+        end
+    elseif r.kind == "slider" then
+        r.value = math.clamp(v, r.min, r.max)
+    else
+        r.value = v
+    end
+end
+
+function D2DList:current(): any
+    return self.rows[self.selected]
+end
+
+function D2DList:select(i: any)
+    if type(i) ~= "number" then
+        for n, r in ipairs(self.rows) do
+            if r.id == i then
+                i = n
+            end
+        end
+    end
+    if type(i) == "number" then
+        self.selected = i
+        d2d_fix_selection(self, 1)
+    end
+end
+
+function UI.menu(title: string, rows: any, opts: any): any
+    local m = d2d_list(rows or {}, tostring(title or ""))
+    for k, v in pairs(opts or {}) do
+        if m[k] == nil then
+            m[k] = v
+        end
+    end
+    m.__kind = "menu"
+    m.is_open = false
+    return m
+end
+
+local D2DPage = {}
+D2DPage.__index = D2DPage
+
+function UI.page(o: any): any
+    local p = setmetatable({}, D2DPage)
+    p.__kind = "page"
+    p.title = tostring(o.title or "")
+    p.on_open, p.on_close, p.on_key = o.on_open, o.on_close, o.on_key
+    p.is_open = false
+    p.tabs = {}
+    p.tab = 1
+    for _, t in ipairs(o.tabs or {}) do
+        local list = d2d_list(t.rows or {}, tostring(t.name or ""))
+        list.__kind = "list"
+        table.insert(p.tabs, { name = tostring(t.name or ""), rows = t.rows, list = list })
+    end
+    return p
+end
+
+function D2DPage:list(): any
+    local t = self.tabs[self.tab]
+    return t and t.list
+end
+
+function D2DPage:set_tab(i: number)
+    local n = #self.tabs
+    if n == 0 then
+        return
+    end
+    self.tab = (i - 1) % n + 1
+    local list = self.tabs[self.tab].list
+    if list ~= nil then
+        list.selected = 1
+        list.first = 1
+        d2d_fix_selection(list, 1)
+    end
+end
+
+function D2DPage:open()
+    UI.focus(self)
+end
+
+function D2DPage:close()
+    UI.unfocus(self)
+end
+
+-- ---- view-model sync to the Direct2D plugin -------------------------------
+
+local d2d_last_sig: string? = nil
+local d2d_sync: () -> ()
+
+local function d2d_top(): any
+    return d2d_stack[#d2d_stack]
+end
+
+function UI.focus(screen: any)
+    local nowf = UI._now
+    local s0 = if nowf ~= nil then nowf() else 0.0
+    d2d_settle()
+    local s1 = if nowf ~= nil then nowf() else 0.0
+    table.insert(d2d_stack, screen)
+    if screen.__kind ~= "kb" then
+        screen.is_open = true
+        local list = if screen.__kind == "page" then screen:list() else screen
+        if list ~= nil then
+            d2d_fix_selection(list, 1)
+        end
+        if type(screen.on_open) == "function" then
+            local ok, err = pcall(screen.on_open, screen)
+            if not ok then
+                vise.log("[driftify] UI on_open failed: " .. tostring(err))
+            end
+        end
+        list = if screen.__kind == "page" then screen:list() else screen
+        if list ~= nil then
+            d2d_fix_selection(list, 1)
+        end
+    else
+        screen.is_open = true
+        screen.held_at_open = nil
+        screen.quiet = 0.0
+    end
+    local s2 = if nowf ~= nil then nowf() else 0.0
+    d2d_sync()
+    local s3 = if nowf ~= nil then nowf() else 0.0
+    -- Split of the menu-open call for the OPENCOST diagnostic: settle = input
+    -- latch poll, onopen = screen.on_open (+ list fix), emit = model build +
+    -- serialization + plugin parse.
+    UI._ms_settle = s1 - s0
+    UI._ms_onopen = s2 - s1
+    UI._ms_emit = s3 - s2
+end
+
+function UI.unfocus(screen: any)
+    for i = #d2d_stack, 1, -1 do
+        if d2d_stack[i] == screen then
+            table.remove(d2d_stack, i)
+            screen.is_open = false
+            if screen.__kind ~= "kb" and type(screen.on_close) == "function" then
+                local ok, err = pcall(screen.on_close, screen)
+                if not ok then
+                    vise.log("[driftify] UI on_close failed: " .. tostring(err))
+                end
+            end
+            break
+        end
+    end
+    d2d_sync()
+end
+
+function UI.is_open(target: any): boolean
+    for _, s in ipairs(d2d_stack) do
+        if s == target then
+            return true
+        end
+    end
+    return false
+end
+
+function UI.toggle_open(target: any)
+    if UI.is_open(target) then
+        for i = #d2d_stack, 1, -1 do
+            UI.unfocus(d2d_stack[i])
+        end
+    else
+        UI.focus(target)
+    end
+end
+
+-- ---- navigation -----------------------------------------------------------
+
+local function d2d_call_row(list: any, r: any, fn: any, ...: any)
+    if type(fn) ~= "function" then
+        return
+    end
+    local ok, err = pcall(fn, ...)
+    if not ok then
+        vise.log("[driftify] UI row '" .. tostring(r.label) .. "' failed: " .. tostring(err))
+    end
+end
+
+local function d2d_change(list: any, r: any, dir: number)
+    if r.disabled then
+        return
+    end
+    if r.kind == "slider" then
+        local step = r.step
+        if not (step > 0) then
+            return
+        end
+        local v = math.clamp(r.value + step * dir, r.min, r.max)
+        v = math.floor((v - r.min) / step + 0.5) * step + r.min
+        v = math.clamp(v, r.min, r.max)
+        if v ~= r.value then
+            r.value = v
+            d2d_call_row(list, r, r.on_change, v, list, r)
+        end
+    elseif r.kind == "choice" then
+        local n = #r.options
+        if n > 0 then
+            r.index = (r.index - 1 + dir) % n + 1
+            d2d_call_row(list, r, r.on_change, r.options[r.index], r.index, list, r)
+        end
+    elseif r.kind == "toggle" then
+        r.value = not r.value
+        d2d_call_row(list, r, r.on_change, r.value, list, r)
+    end
+end
+
+local function d2d_activate(list: any, r: any)
+    if r.disabled or r.hidden then
+        return
+    end
+    if r.kind == "toggle" or r.kind == "choice" then
+        d2d_change(list, r, 1)
+    elseif r.kind == "submenu" and r.menu ~= nil then
+        UI.focus(r.menu)
+    end
+    d2d_call_row(list, r, r.on_select, list, r)
+end
+
+local function d2d_move(list: any, dir: number)
+    local n = #list.rows
+    if n == 0 then
+        return
+    end
+    local i = list.selected or 1
+    for _ = 1, n do
+        i += dir
+        if i > n then
+            i = 1
+        elseif i < 1 then
+            i = n
+        end
+        if d2d_selectable(list.rows[i]) then
+            list.selected = i
+            return
+        end
+    end
+end
+
+-- ---- keyboard text entry (numeric price edit) -----------------------------
+
+local D2D_LETTER_ROWS = {
+    { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" },
+    { "q", "w", "e", "r", "t", "y", "u", "i", "o", "p" },
+    { "a", "s", "d", "f", "g", "h", "j", "k", "l", "'" },
+    { "z", "x", "c", "v", "b", "n", "m", ",", ".", "-" },
+}
+local D2D_SPECIAL = { { "shift", "Shift", 2 }, { "space", "Space", 4 }, { "delete", "Delete", 2 }, { "done", "Done", 2 } }
+local D2D_PUNCT: { [string]: string } = { MINUS = "-", PERIOD = ".", COMMA = ",", APOSTROPHE = "'" }
+local D2D_TYPE_KEYS = { "SPACE", "BACK", "RETURN", "ESCAPE", "MINUS", "PERIOD", "COMMA", "APOSTROPHE" }
+for c = string.byte("A"), string.byte("Z") do
+    table.insert(D2D_TYPE_KEYS, string.char(c))
+end
+for d = 0, 9 do
+    table.insert(D2D_TYPE_KEYS, tostring(d))
+end
+
+local D2DKB = {}
+D2DKB.__index = D2DKB
+
+function UI.keyboard(opts: any): any
+    local o = opts or {}
+    local kb = setmetatable({
+        __kind = "kb", is_open = false,
+        title = tostring(o.title or "Enter Text"),
+        value = tostring(o.value or ""),
+        max = o.max or 24,
+        numeric = o.numeric == true,
+        on_done = o.on_done, on_cancel = o.on_cancel,
+        shift = false, quiet = 0.0, t = 0.0,
+    }, D2DKB)
+    kb.rows = {}
+    local letters = if kb.numeric then { D2D_LETTER_ROWS[1] } else D2D_LETTER_ROWS
+    for _, row in ipairs(letters) do
+        local r = {}
+        local u0 = 0
+        for _, ch in ipairs(row) do
+            table.insert(r, { id = ch, text = ch, w = 1, u0 = u0 })
+            u0 += 1
+        end
+        table.insert(kb.rows, r)
+    end
+    local last = {}
+    local u0 = 0
+    for _, sp in ipairs(D2D_SPECIAL) do
+        if not (kb.numeric and (sp[1] == "shift" or sp[1] == "space")) then
+            table.insert(last, { id = sp[1], text = sp[2], w = sp[3], u0 = u0 })
+            u0 += sp[3]
+        end
+    end
+    table.insert(kb.rows, last)
+    kb.row = if kb.numeric then 1 else 2
+    kb.col = 1
+    return kb
+end
+
+function D2DKB:type(text: string)
+    for ch in string.gmatch(text, ".") do
+        if #self.value >= self.max then
+            return
+        end
+        if self.numeric and not string.match(ch, "%d") then
+            continue
+        end
+        if string.match(ch, "%a") then
+            local cap = self.shift or self.value == "" or string.sub(self.value, -1) == " "
+            ch = if cap then string.upper(ch) else ch
+            self.shift = false
+        end
+        self.value ..= ch
+    end
+end
+
+function D2DKB:delete()
+    self.value = string.sub(self.value, 1, -2)
+end
+
+function D2DKB:open()
+    UI.focus(self)
+end
+
+function D2DKB:close()
+    UI.unfocus(self)
+end
+
+local function d2d_kb_finish(kb: any)
+    local value = kb.value
+    UI.unfocus(kb)
+    if type(kb.on_done) == "function" then
+        local ok, err = pcall(kb.on_done, value)
+        if not ok then
+            vise.log("[driftify] UI keyboard on_done failed: " .. tostring(err))
+        end
+    end
+end
+
+local function d2d_kb_cancel(kb: any)
+    UI.unfocus(kb)
+    if type(kb.on_cancel) == "function" then
+        pcall(kb.on_cancel)
+    end
+end
+
+local function d2d_update_kb(kb: any, dt: number)
+    kb.t += dt
+    local inp = (vise :: any).input
+    if type(inp) == "table" and type(inp.just_pressed) == "function" and type(inp.is_down) == "function" then
+        if kb.held_at_open == nil then
+            local held = {}
+            for _, k in ipairs(D2D_TYPE_KEYS) do
+                local okd, down = pcall(inp.is_down, k)
+                if okd and down == true then
+                    held[k] = true
+                end
+            end
+            kb.held_at_open = held
+        end
+        for _, k in ipairs(D2D_TYPE_KEYS) do
+            local okd, down = pcall(inp.is_down, k)
+            if okd and down == true then
+                kb.quiet = 0.3
+            end
+            if kb.held_at_open[k] then
+                if not (okd and down == true) then
+                    kb.held_at_open[k] = nil
+                end
+                continue
+            end
+            local okp, hit = pcall(inp.just_pressed, k)
+            if okp and hit == true then
+                if k == "RETURN" then
+                    d2d_kb_finish(kb)
+                    return
+                elseif k == "ESCAPE" then
+                    d2d_kb_cancel(kb)
+                    return
+                elseif k == "BACK" then
+                    kb:delete()
+                elseif k == "SPACE" then
+                    kb:type(" ")
+                elseif D2D_PUNCT[k] ~= nil then
+                    kb:type(D2D_PUNCT[k])
+                else
+                    local okS, shifted = pcall(inp.is_down, "SHIFT")
+                    if okS and shifted == true then
+                        kb.shift = true
+                    end
+                    kb:type(string.lower(k))
+                end
+            end
+        end
+    end
+    if kb.quiet > 0 then
+        kb.quiet -= dt
+        return
+    end
+    local row = kb.rows[kb.row]
+    if row == nil or #row == 0 then
+        return
+    end
+    kb.col = math.clamp(kb.col, 1, #row)
+    local function move_row(d: number)
+        local key = row[kb.col]
+        local mid = key.u0 + key.w / 2
+        kb.row = (kb.row - 1 + d) % #kb.rows + 1
+        local nr = kb.rows[kb.row]
+        kb.col = #nr
+        for i, k in ipairs(nr) do
+            if mid < k.u0 + k.w then
+                kb.col = i
+                break
+            end
+        end
+    end
+    if d2d_pressed["left"] then
+        kb.col = (kb.col - 2) % #row + 1
+    elseif d2d_pressed["right"] then
+        kb.col = kb.col % #row + 1
+    elseif d2d_pressed["up"] then
+        move_row(-1)
+    elseif d2d_pressed["down"] then
+        move_row(1)
+    elseif d2d_pressed["accept"] then
+        local key = row[kb.col]
+        if key.id == "shift" then
+            kb.shift = not kb.shift
+        elseif key.id == "space" then
+            kb:type(" ")
+        elseif key.id == "delete" then
+            kb:delete()
+        elseif key.id == "done" then
+            d2d_kb_finish(kb)
+            return
+        else
+            kb:type(key.id)
+        end
+    elseif d2d_pressed["alt"] then
+        kb:delete()
+    elseif d2d_pressed["extra"] then
+        d2d_kb_finish(kb)
+        return
+    elseif d2d_pressed["back"] then
+        d2d_kb_cancel(kb)
+        return
+    end
+end
+
+local function d2d_update_top(dt: number)
+    local top = d2d_top()
+    if top == nil then
+        return
+    end
+    if top.__kind == "kb" then
+        d2d_update_kb(top, dt)
+        return
+    end
+    local list = if top.__kind == "page" then top:list() else top
+    if list ~= nil then
+        if d2d_pressed["up"] then
+            d2d_move(list, -1)
+        end
+        if d2d_pressed["down"] then
+            d2d_move(list, 1)
+        end
+        local r = list.rows[list.selected]
+        if r ~= nil then
+            if d2d_pressed["left"] then
+                d2d_change(list, r, -1)
+            end
+            if d2d_pressed["right"] then
+                if r.kind == "submenu" then
+                    d2d_activate(list, r)
+                elseif r.kind == "slider" or r.kind == "choice" or r.kind == "toggle" then
+                    d2d_change(list, r, 1)
+                end
+            end
+            if d2d_pressed["accept"] then
+                d2d_activate(list, r)
+            end
+        end
+    end
+    if top.__kind == "page" then
+        if d2d_pressed["tab_left"] then
+            top:set_tab(top.tab - 1)
+        end
+        if d2d_pressed["tab_right"] then
+            top:set_tab(top.tab + 1)
+        end
+        if d2d_pressed["back"] then
+            UI.toggle_open(top)
+        end
+    else
+        if d2d_pressed["back"] then
+            UI.unfocus(top)
+        end
+    end
+end
+
+-- ---- model build & send ---------------------------------------------------
+
+local function d2d_row_value(r: any): string
+    if r.kind == "info" then
+        return tostring(r.text or "")
+    end
+    if r.kind == "choice" then
+        return tostring(r.options[r.index] or "")
+    end
+    if r.kind == "toggle" then
+        return if r.value then "ON" else "OFF"
+    end
+    if r.kind == "slider" then
+        local ok, s = pcall(string.format, r.format or "%.2f", r.value)
+        return if ok and type(s) == "string" then s else tostring(r.value)
+    end
+    return if r.badge ~= nil then tostring(r.badge) else ""
+end
+
+local function d2d_model_row_text(top: any, k: any): string
+    local text = k.text
+    if #text == 1 and (top.shift or top.value == "" or string.sub(top.value, -1) == " ") then
+        text = string.upper(text)
+    end
+    return text
+end
+
+local function d2d_build_model(): any
+    local top = d2d_top()
+    if top == nil then
+        return nil
+    end
+    local pad = d2d_device == "pad"
+    if top.__kind == "kb" then
+        local keys = {}
+        for ri, row in ipairs(top.rows) do
+            local krow = {}
+            for ci, k in ipairs(row) do
+                table.insert(krow, {
+                    t = d2d_model_row_text(top, k),
+                    w = k.w or 1,
+                    sel = ri == top.row and ci == top.col,
+                })
+            end
+            table.insert(keys, krow)
+        end
+        return {
+            open = true, kind = "kb", title = top.title, overline = "DRIFTIFY",
+            value = top.value, max = top.max, pad = pad, keys = keys,
+        }
+    end
+    local is_page = top.__kind == "page"
+    local list = if is_page then top:list() else top
+    if list == nil then
+        return nil
+    end
+    local rows = {}
+    for i, r in ipairs(list.rows) do
+        if not r.hidden then
+            local kind = r.kind or "action"
+            local frac = 0.0
+            if kind == "slider" then
+                local span = (r.max or 1) - (r.min or 0)
+                frac = if span > 0 then math.clamp(((r.value or 0) - (r.min or 0)) / span, 0.0, 1.0) else 0.0
+            end
+            table.insert(rows, {
+                k = kind,
+                l = tostring(r.label or ""),
+                v = d2d_row_value(r),
+                d = if r.desc ~= nil then tostring(r.desc) else "",
+                sel = i == list.selected,
+                dis = r.disabled == true,
+                on = r.value == true,
+                f = frac,
+            })
+        end
+    end
+    local sel = list.rows[list.selected]
+    local detail = if sel ~= nil and sel.desc ~= nil then tostring(sel.desc) else ""
+    local tabs = {}
+    if is_page then
+        for _, t in ipairs(top.tabs) do
+            table.insert(tabs, t.name)
+        end
+    end
+    return {
+        open = true,
+        kind = if is_page then "page" else "menu",
+        title = tostring(top.title or ""),
+        overline = if is_page then "" else "DRIFTIFY",
+        tabs = tabs,
+        tab = if is_page then top.tab - 1 else 0,
+        rows = rows,
+        detail = detail,
+        pad = pad,
+    }
+end
+
+local function d2d_model_sig(m: any): string
+    if m == nil then
+        return "closed"
+    end
+    local parts = {
+        tostring(m.open), tostring(m.kind), tostring(m.title), tostring(m.overline),
+        tostring(m.tab), if m.pad then "1" else "0", tostring(m.detail),
+        tostring(m.value), tostring(m.max),
+    }
+    if m.tabs ~= nil then
+        for _, t in ipairs(m.tabs) do
+            table.insert(parts, t)
+        end
+    end
+    if m.rows ~= nil then
+        for _, r in ipairs(m.rows) do
+            table.insert(parts, table.concat({
+                tostring(r.k), tostring(r.l), tostring(r.v), tostring(r.d),
+                if r.sel then "1" else "0", if r.dis then "1" else "0",
+                if r.on then "1" else "0", string.format("%.4f", r.f or 0),
+            }, "\31"))
+        end
+    end
+    if m.keys ~= nil then
+        for _, row in ipairs(m.keys) do
+            for _, k in ipairs(row) do
+                table.insert(parts, tostring(k.t) .. (if k.sel then "*" else "") .. tostring(k.w))
+            end
+            table.insert(parts, "/")
+        end
+    end
+    return table.concat(parts, "\30")
+end
+
+d2d_sync = function()
+    local m = d2d_build_model()
+    local sig = d2d_model_sig(m)
+    if sig == d2d_last_sig then
+        return
+    end
+    d2d_last_sig = sig
+    local ev = (vise :: any).events
+    if type(ev) == "table" and type(ev.emit) == "function" then
+        pcall(ev.emit, "driftify:ui", m or { open = false })
+    end
+end
+
+function UI.register(_name: string, _target: any, _opts: any)
+    -- Mods-list registration was a ui_kit page feature; the Direct2D side menu
+    -- is opened with the rebindable Menu key instead.
+end
+
+function UI.tick(dt: number)
+    local nowf = UI._now -- set to CFG.now_ms below (after the D2D block)
+    local d = math.clamp(dt or (1 / 30), 0, 0.25)
+    d2d_tick_id += 1
+    local p0 = if nowf ~= nil then nowf() else 0.0
+    if #d2d_stack > 0 or d2d_blocking then
+        d2d_poll(d)
+        if #d2d_stack > 0 then
+            local ok, err = pcall(d2d_update_top, d)
+            if not ok then
+                vise.log("[driftify] UI update failed: " .. tostring(err))
+            end
+        end
+    end
+    local p1 = if nowf ~= nil then nowf() else 0.0
+    local held_any = false
+    for _, a in ipairs({ "accept", "back", "alt", "extra", "up", "down", "left", "right", "tab_left", "tab_right" }) do
+        if d2d_held[a] ~= nil then
+            held_any = true
+            break
+        end
+    end
+    d2d_blocking = #d2d_stack > 0 or (d2d_blocking and held_any)
+    d2d_sync()
+    -- Per-tick cost of the menu layer for the SLOW-tick diagnostic:
+    -- _ms_poll = d2d_poll (+ d2d_update_top), _ms_sync = d2d_sync (model build + emit).
+    local p2 = if nowf ~= nil then nowf() else 0.0
+    UI._ms_poll = p1 - p0
+    UI._ms_sync = p2 - p1
+end
+end -- do (Direct2D menu layer scope)
+-- @@D2D_UI_END@@
+
 
 -- ---------------------------------------------------------------------------
 -- Constants & pre-hashed handling fields
@@ -80,6 +1103,8 @@ local APPLIED_FIELDS: { string } = {
     "fTractionBias",
     "fDriveBiasFront",
     "fFinalDriveRatio",
+    "fBrakeForce",
+    "fDeformationScale",
     "fTyreFrictionFront",
     "fTyreFrictionRear",
     "fTyreGripFrontPeak",
@@ -176,7 +1201,7 @@ local UPGRADES: { Upgrade } = {
         short = "Drift Kit",
         tab = "drift",
         base = 2500,
-        desc = "T1 Drift Kit; T2 Assistances (WIP); T3 Throttle Power (WIP).",
+        desc = "T1 Kit; T2 Assistances (WIP); T3 Throttle Power (WIP).",
         stages = {
             { drift_item = true, drift_assist = 0,
               desc = "Drift Kit: fits the real Drift Setup item. No assistance." },
@@ -193,7 +1218,7 @@ local UPGRADES: { Upgrade } = {
         short = "Engine",
         tab = "handling",
         base = 2000,
-        desc = "Engine power 1.4x / 1.9x / 2.5x (absolute).",
+        desc = "Engine power x1.4 / 1.9 / 2.5.",
         stages = {
             { power_mult = 1.4 },
             { power_mult = 1.9 },
@@ -202,11 +1227,11 @@ local UPGRADES: { Upgrade } = {
     },
     {
         id = "low_traction",
-        label = "Low-Speed Traction",
-        short = "Low Traction",
+        label = "Low-Speed Traction (WIP)",
+        short = "Low Traction (WIP)",
         tab = "traction",
         base = 1500,
-        desc = "Launch grip: low-speed wheelspin x0.50 / 0.20 / 0.00.",
+        desc = "Not working properly (WIP). Launch grip: wheelspin x0.50/0.20/0.",
         stages = {
             { traction_loss_mult = 0.50 },
             { traction_loss_mult = 0.20 },
@@ -215,11 +1240,11 @@ local UPGRADES: { Upgrade } = {
     },
     {
         id = "high_traction",
-        label = "High-Speed Traction",
-        short = "High Traction",
+        label = "High-Speed Traction (WIP)",
+        short = "High Traction (WIP)",
         tab = "traction",
         base = 1500,
-        desc = "High-speed grip: tyre friction + grip caps x1.40 / 1.56 / 1.75.",
+        desc = "Not working properly (WIP). Grip: friction + caps x1.40/1.56/1.75.",
         stages = {
             { grip_mult = 1.40 },
             { grip_mult = 1.5625 },
@@ -232,11 +1257,14 @@ local UPGRADES: { Upgrade } = {
         short = "Take-Off",
         tab = "handling",
         base = 2000,
-        desc = "Shorter final drive x1.15/1.30/1.50: faster launch, lower top end.",
+        -- Unconditional: shorter gears (more wheel torque) with the max flat
+        -- speed raised by the same multiplier, so the top speed is unchanged,
+        -- and the stock auto gearbox stays in charge (no Driftify Auto switch).
+        desc = "Shorter gears x1.15/1.30/1.50 + matching max flat speed (same top speed, harder pull).",
         stages = {
-            { final_drive_mult = 1.15 },
-            { final_drive_mult = 1.30 },
-            { final_drive_mult = 1.50 },
+            { final_drive_mult = 1.15, max_vel_mult = 1.15 },
+            { final_drive_mult = 1.30, max_vel_mult = 1.30 },
+            { final_drive_mult = 1.50, max_vel_mult = 1.50 },
         },
     },
     {
@@ -245,11 +1273,37 @@ local UPGRADES: { Upgrade } = {
         short = "Top Speed",
         tab = "handling",
         base = 1500,
-        desc = "Top speed +8 / +16 / +25%; max flat speed x1.08/1.18/1.30.",
+        desc = "Top speed +8/16/25%; max vel x1.08/1.18/1.30.",
         stages = {
             { top_speed_pct = 8.0, max_vel_mult = 1.08 },
             { top_speed_pct = 16.0, max_vel_mult = 1.18 },
             { top_speed_pct = 25.0, max_vel_mult = 1.30 },
+        },
+    },
+    {
+        id = "brake_force",
+        label = "Brake Force",
+        short = "Brakes",
+        tab = "handling",
+        base = 2000,
+        desc = "Brake force x1.15/1.30/1.50 (shorter stops).",
+        stages = {
+            { brake_mult = 1.15 },
+            { brake_mult = 1.30 },
+            { brake_mult = 1.50 },
+        },
+    },
+    {
+        id = "chassis",
+        label = "Reinforced Chassis",
+        short = "Chassis",
+        tab = "handling",
+        base = 1500,
+        desc = "Crash deformation x0.75/0.50/0.25 (stronger body).",
+        stages = {
+            { deform_mult = 0.75 },
+            { deform_mult = 0.50 },
+            { deform_mult = 0.25 },
         },
     },
 }
@@ -289,7 +1343,7 @@ local CFG = {
     -- 1.0 FWD), same key as TIERS. Absent = car's stock layout.
     drive_layouts = {} :: { [string]: number },
     -- Per-car transmission mode: 0 = Stock Auto, 1 = Driftify Auto, 2 = Manual.
-    -- Absent key = default (Auto when the car has a Take-Off/final_drive tier, else Stock).
+    -- Absent key = default (Auto when the car has Drift Kit T2+ Assistances, else Stock).
     drive_modes = {} :: { [string]: number },
     -- Per-car Driftify Auto shift RPM thresholds (defaults used when absent).
     drive_up_rpms = {} :: { [string]: number },
@@ -299,7 +1353,8 @@ local CFG = {
     menu_key = "F5",
     menu_pad = 1,
     speed_unit = 0, -- speedometer units: 0 = MPH, 1 = KM/H
-    speedo = true, -- show Driftify's speedometer HUD panel (Options toggle)
+    speedo = true, -- show Driftify's speedometer HUD card (Options toggle)
+    drift_meter = true, -- show Driftify's Drift Combo HUD card (Options toggle)
     -- Global custom drivetrain switch (Options toggle). OFF = stock gearbox;
     -- also auto-paused while Kerosene's drivetrain is active.
     drive_enabled = true,
@@ -336,6 +1391,10 @@ local CFG = {
         { label = "RS", pad = "RS" },
     } :: { { label: string, pad: string } },
     scans = {} :: { [string]: string },
+    wallet_cache = nil :: number?,
+    shop_scan = { vk = nil :: string?, idx = 1, at = 0.0, live = {} :: { [string]: number } },
+    menu_key_cache = nil :: any,
+    shop_price_sig = nil :: string?,
 }
 
 -- High-resolution frame clock for optional perf diagnostics (nil when the host
@@ -350,6 +1409,123 @@ CFG.now_ms = function(): number?
     end
     return nil
 end
+UI._now = CFG.now_ms -- menu-layer timing (UI.tick) for the SLOW-tick diagnostic
+
+-- Overlay backend fix for ui_kit: the slow per-glyph game-sprite backend is
+-- avoided, but ui_kit's built-in overlay Draw.text uses the old fixed-size
+-- vise.ui.draw_text (no size/weight/alignment), which garbles menus. Wrap
+-- Draw.text in overlay mode to queue sized text commands and register a
+-- load-time HUD callback that draws them with vise.ui.draw_text_px. Falls back
+-- to the default game-sprite backend when the overlay API is unavailable.
+CFG.setup_overlay_ui = function()
+    local okd, draw = pcall(require, "ui_kit_draw")
+    if not (okd and type(draw) == "table" and type(draw.use) == "function"
+        and type(draw.text) == "function" and type(draw.backend) == "function"
+        and type(draw.state) == "table") then
+        return
+    end
+    local ui_api = (vise :: any).ui
+    if type(ui_api) ~= "table" or type(ui_api.available) ~= "function"
+        or type(ui_api.on_hud) ~= "function" or type(ui_api.draw_text_px) ~= "function" then
+        return
+    end
+    local oka, avail = pcall(ui_api.available)
+    if not (oka and avail == true) then
+        return
+    end
+    local state = draw.state
+    local orig_text = draw.text
+    local function patched_text(text: string, x: number, y: number, opts: any)
+        if draw.backend() ~= "overlay" then
+            return orig_text(text, x, y, opts)
+        end
+        local o = opts or {}
+        local size = o.size or 24
+        local face = o.face or o.bold
+        local weight = 0
+        if face == "heavy" then
+            weight = 2
+        elseif face == "bold" or face == "condensed" or face == true then
+            weight = 1
+        end
+        local sy = (state.screen_h or 1080) / 1080
+        local size_px = size * sy
+        local overlay = state.overlay
+        local before = #overlay
+        local w, h = orig_text(text, x, y, opts)
+        if draw.backend() == "overlay" then
+            for i = before + 1, #overlay do
+                local e = overlay[i]
+                if type(e) == "table" and e[1] == "text" then
+                    e[1] = "dtext"
+                    e[9] = size_px
+                    e[10] = weight
+                end
+            end
+        end
+        return w, h
+    end
+    -- ui_kit's overlay path draws atlas shapes as plain rects; shapes with no
+    -- explicit colour (the full-screen page/alert backdrop) came out white.
+    -- In overlay mode replace the backdrop with a dark tinted rect (queued in
+    -- order with the other rects) and skip soft shadows (they would be boxes).
+    local orig_backdrop = draw.backdrop
+    local function patched_backdrop(x: number, y: number, w: number, h: number, name: any)
+        if draw.backend() ~= "overlay" then
+            return orig_backdrop(x, y, w, h, name)
+        end
+        local sx = (state.screen_w or 1920) / (state.width or 1920)
+        local sy = (state.screen_h or 1080) / 1080
+        local px, py, pw, ph = x * sx, y * sy, w * sx, h * sy
+        if not (pw > 0 and ph > 0 and px == px and py == py and pw == pw and ph == ph) then
+            return
+        end
+        local alert = name == "alert_backdrop"
+        local r, g, b = (if alert then 34 / 255 else 44 / 255),
+            (if alert then 50 / 255 else 27 / 255), (if alert then 82 / 255 else 58 / 255)
+        local overlay = state.overlay
+        if type(overlay) == "table" then
+            table.insert(overlay, { "rect", px, py, pw, ph, r, g, b, 1, 0 })
+        end
+    end
+    local orig_shadow = draw.shadow
+    local function patched_shadow(x: number, y: number, w: number, h: number, spread: number, c: any)
+        if draw.backend() == "overlay" then
+            return
+        end
+        return orig_shadow(x, y, w, h, spread, c)
+    end
+    local ok_hud = pcall(ui_api.on_hud, function()
+        if draw.backend() ~= "overlay" then
+            return
+        end
+        local overlay = state.overlay
+        if type(overlay) ~= "table" then
+            return
+        end
+        for i = 1, #overlay do
+            local e = overlay[i]
+            if type(e) == "table" and e[1] == "dtext" then
+                pcall(ui_api.draw_text_px, e[2], e[3], e[4], e[9], e[5], e[6], e[7], e[8], e[10], 0)
+            end
+        end
+    end)
+    if not ok_hud then
+        return
+    end
+    draw.text = patched_text
+    if type(orig_backdrop) == "function" then
+        draw.backdrop = patched_backdrop
+    end
+    if type(orig_shadow) == "function" then
+        draw.shadow = patched_shadow
+    end
+    draw.use("overlay")
+    vise.log("[driftify] ui_kit overlay backend enabled (sized draw_text_px text, dark backdrop)")
+end
+-- NOTE: setup_overlay_ui() is no longer called. Driftify dropped ui_kit
+-- entirely (menu + HUDs are Direct2D drawn by driftify-core.asi), so the shared
+-- ui_kit_draw module is left untouched for any other script that still uses it.
 
 local PRICES: { [string]: number } = {}
 local SPENT = 0
@@ -522,17 +1698,15 @@ local HUD = {
     banner_until = 0.0, banner_title = "", banner_value = "", banner_lines = {},
     speed_next = 0.0, speed_shown = false,
     speed_val = "", speed_l1 = "", speed_l2 = "",
+    drift_visible = false, drift_next = 0.0,
+    drift_title = "", drift_value = "", drift_l1 = "", drift_l2 = "", drift_l3 = "",
+    -- HUD.sync bookkeeping: dirty is set only where a displayed field or a
+    -- visibility flag changes, so the per-tick sync is a cheap early-out.
+    dirty = true, sync_hidden = false, sync_busy = false,
 }
-local drift_panel: any = nil
-local speed_panel: any = nil
-if UI.panel ~= nil then
-    drift_panel = UI.panel({ title = "DRIFT COMBO", value = "", lines = {}, anchor = "top_right", accent = true })
-    drift_panel:hide()
-    -- Always-on speedometer while in a car: speed, gear, transmission mode and
-    -- drivetrain layout (RWD/AWD/FWD). Same ui_kit UI.panel HUD piece.
-    speed_panel = UI.panel({ title = "SPEED", value = "0 MPH", lines = {}, anchor = "bottom_right", width = 400, accent = true })
-    speed_panel:hide()
-end
+-- The two driving HUD cards (drift combo, top-right; speedometer, bottom-right)
+-- are rendered by driftify-core.asi from the "driftify:hud" view-model sent by
+-- HUD.sync() at the end of the main tick.
 
 -- ---------------------------------------------------------------------------
 -- Drift Kit driving assists: throttle control, counter-steer, gear hold
@@ -792,28 +1966,23 @@ local stats_elapsed = 0.0
 local wallet_elapsed = 0.0
 local game_control_off = false
 
--- Gameplay controls the game must ignore on every tick while the F5 menu is
--- open. ui_kit's own block list passes false (disable only the exact action)
--- and misses the in-vehicle drive-by / weapon-wheel actions, so pressing LB in
--- a car could still make the character shoot. These are the gameplay actions
--- from VISE's own trainer input lock; menu-navigation families
--- (INPUT_GAME_MENU_* / INPUT_FRONTEND_*) are left alone because ui_kit reads
--- those through PAD::IS_CONTROL_PRESSED.
+-- Gameplay actions the game must ignore on every tick while the F5 menu is
+-- open (SET_PLAYER_CONTROL(0,0,0) is also called, which already covers normal
+-- movement/driving). These are the ones that leak through it and matter for
+-- menu use: firing / aiming (on foot and drive-by in a car), melee, weapon
+-- wheel/selection, enter/exit, phone and context interactions.
+-- Menu-navigation families (INPUT_GAME_MENU_* / INPUT_FRONTEND_*) are left
+-- alone because the menu reads them through PAD::IS_CONTROL_PRESSED.
 local MENU_BLOCK_NAMES: { string } = {
     "INPUT_ATTACK", "INPUT_ATTACK2", "INPUT_AIM",
-    "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY", "INPUT_MELEE_ATTACK_ALTERNATE", "INPUT_MELEE_BLOCK",
+    "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY",
     "INPUT_RELOAD", "INPUT_OPEN_WHEEL_MENU", "INPUT_SELECT_WEAPON", "INPUT_DRAW_WEAPON",
-    "INPUT_WEAPON_WHEEL_UD", "INPUT_WEAPON_WHEEL_LR", "INPUT_WEAPON_WHEEL_NEXT", "INPUT_WEAPON_WHEEL_PREV",
-    "INPUT_SELECT_NEXT_WEAPON", "INPUT_SELECT_PREV_WEAPON", "INPUT_CHARACTER_WHEEL",
+    "INPUT_CHARACTER_WHEEL",
     "INPUT_VEH_ATTACK", "INPUT_VEH_ATTACK2", "INPUT_VEH_AIM",
     "INPUT_VEH_PASSENGER_ATTACK", "INPUT_VEH_PASSENGER_AIM",
     "INPUT_VEH_SELECT_NEXT_WEAPON", "INPUT_VEH_SELECT_PREV_WEAPON",
-    "INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE", "INPUT_VEH_HANDBRAKE", "INPUT_VEH_HORN",
-    "INPUT_VEH_MOVE_LR", "INPUT_VEH_MOVE_UD", "INPUT_VEH_MOVE_LEFT_ONLY", "INPUT_VEH_MOVE_RIGHT_ONLY",
     "INPUT_VEH_EXIT", "INPUT_ENTER", "INPUT_PHONE", "INPUT_SPECIAL_ABILITY",
-    "INPUT_CONTEXT", "INPUT_CONTEXT_Y", "INPUT_CONTEXT_SECONDARY", "INPUT_COVER",
-    "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_MOVE_UP_ONLY", "INPUT_MOVE_DOWN_ONLY",
-    "INPUT_MOVE_LEFT_ONLY", "INPUT_MOVE_RIGHT_ONLY", "INPUT_JUMP", "INPUT_SPRINT", "INPUT_DUCK",
+    "INPUT_CONTEXT", "INPUT_CONTEXT_Y", "INPUT_CONTEXT_SECONDARY",
 }
 local MENU_BLOCK_HASHES: { number } = {}
 for _, nm in ipairs(MENU_BLOCK_NAMES) do
@@ -839,6 +2008,22 @@ local DBG: { [string]: any } = {
     scan_label = nil,
     diff_rows = {},
     diff_i = 0,
+    -- Slow-tick diagnostics (only logs when one tick takes >= 20 ms).
+    -- Per-section timers for the SLOW line: ui = UI.tick (poll + sync),
+    -- combo = menu key read, block = block_game_controls, mn = menu-open
+    -- periodic refresh (club / wallet / stats), as = assist.apply,
+    -- bk_sum / bk_save = drift bank total / its save_club() storage write.
+    slow_next = 0.0, t0 = nil, td0 = nil, td1 = nil, tf0 = nil, tf1 = nil,
+    ts0 = nil, ts1 = nil, th0 = nil, th1 = nil, tfg0 = nil, tfg1 = nil,
+    tui0 = nil, tui1 = nil, tcmb = 0.0, tblk = 0.0, tmn = 0.0, tas = 0.0,
+    tbk_sum = 0.0, tbk_save = 0.0, tbk_total = 0.0,
+    -- Fine-grained menu timings: topn = UI.toggle_open from the menu-key
+    -- handler, tcmb_hit = the key edge fired this tick; p_club / p_trans /
+    -- p_stats = the periodic while-open refresh parts; prof.* = page.on_open
+    -- parts and the refresh_stats sub-parts (natives, get_many RPC, rows).
+    topn = 0.0, tcmb_hit = nil, p_club = 0.0, p_trans = 0.0, p_stats = 0.0,
+    prof = { wallet = 0.0, syncui = 0.0, club = 0.0, prices = 0.0, trans = 0.0,
+             stats = 0.0, rs_natives = 0.0, rs_many = 0.0, rs_rows = 0.0 },
 }
 
 local label_buf = buffer.create(128)
@@ -878,7 +2063,7 @@ end
 -- result). Driftify never posts a game HUD message: neither the "toast" notice
 -- nor the HUD hint box (VISE::_SHOW_HINT) -- both are game UI that can hold
 -- the player's input while shown. On-screen feedback while driving is drawn
--- by ui_kit sprites (drift_panel), the same way as the F5 page.
+-- as a Direct2D card by driftify-core.asi (the drift meter).
 local function popup(title: string, body: string)
     vise.log("[driftify] POPUP " .. title .. ": " .. body)
 end
@@ -976,7 +2161,7 @@ local function save_cfg()
         front_grip_unlocked = CFG.front_grip_unlocked,
         drivetrain_unlocked = CFG.drivetrain_unlocked,
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad, scans = CFG.scans,
-        speed_unit = CFG.speed_unit, speedo = CFG.speedo,
+        speed_unit = CFG.speed_unit, speedo = CFG.speedo, drift_meter = CFG.drift_meter,
         drive_enabled = CFG.drive_enabled,
         drift_assist = CFG.drift_assist,
         shift_up_key = CFG.shift_up_key, shift_down_key = CFG.shift_down_key,
@@ -1033,6 +2218,9 @@ local function load_cfg()
     end
     if type(t.speedo) == "boolean" then
         CFG.speedo = t.speedo
+    end
+    if type(t.drift_meter) == "boolean" then
+        CFG.drift_meter = t.drift_meter
     end
     if type(t.drive_enabled) == "boolean" then
         CFG.drive_enabled = t.drive_enabled
@@ -1115,8 +2303,8 @@ local function club_rank_name(): string
     return r.name
 end
 
--- Shows a short summary in the Drift HUD panel (ui_kit sprites, never a game
--- HUD message / toast, so player input keeps working while it is visible).
+-- Shows a short summary in the Drift HUD card (Direct2D, never a game HUD
+-- message / toast, so player input keeps working while it is visible).
 local function drift_banner(title: string, value: string, lines: { string }, seconds: number)
     HUD.banner_title, HUD.banner_value, HUD.banner_lines = title, value, lines
     HUD.banner_until = clock + seconds
@@ -1127,6 +2315,7 @@ end
 -- Slides under DRIFT_MIN_BANK_M metres (normal cornering slip) are dropped
 -- silently so tiny slips do not spam the HUD, status and log.
 local function bank_combo()
+    local bk0 = CFG.now_ms()
     local pts = math.floor(RUN.combo)
     local dist = RUN.combo_dist
     local mult = RUN.combo_mult
@@ -1143,6 +2332,7 @@ local function bank_combo()
     RUN.angle_sum = 0.0
     RUN.angle_dist = 0.0
     if pts <= 0 or dist < DRIFT_MIN_BANK_M then
+        DBG.tbk_total = 0.0
         return
     end
     RUN.banked += pts
@@ -1157,11 +2347,17 @@ local function bank_combo()
             if ok and type(v) == "number" then
                 CLUB.earned += r.reward
                 ranked_reward += r.reward
+                CFG.wallet_cache = v
+                if v >= 0 then SHOP_WALLET_LAST = v end
             end
             vise.log(string.format("[driftify] CLUB RANK %d %s bonus=%d wallet=%s", CLUB.rank, r.name, r.reward, tostring(v)))
         end
     end
+    local sv0 = CFG.now_ms()
     save_club()
+    local sv1 = CFG.now_ms()
+    local save_ms = if sv0 ~= nil and sv1 ~= nil then sv1 - sv0 else 0.0
+    DBG.tbk_save = (DBG.tbk_save or 0.0) + save_ms
     vise.log(string.format("[driftify] DRIFT BANK +%d pts dist=%.1fm mult=%.1f peak=%.0f avg=%.0f career=%d", pts, dist, mult, peak, avg, CLUB.points))
     if ranked_reward > 0 then
         local r = CLUB_RANKS[CLUB.rank]
@@ -1181,6 +2377,13 @@ local function bank_combo()
             string.format("Avg %.0f deg  |  Career: %d pts  |  Best: %d pts", avg, CLUB.points, CLUB.best_combo),
         }, 3.0)
         set_status(string.format("Banked +%d pts (%.0f m, x%.1f, %.0f deg avg)", pts, dist, mult, avg))
+    end
+    local bk1 = CFG.now_ms()
+    local bank_ms = if bk0 ~= nil and bk1 ~= nil then bk1 - bk0 else 0.0
+    DBG.tbk_total = bank_ms
+    DBG.tbk_sum = (DBG.tbk_sum or 0.0) + bank_ms
+    if bank_ms >= 4.0 then
+        vise.log(string.format("[driftify] BANKCOST ms total=%.1f save=%.1f (pts=%d)", bank_ms, save_ms, pts))
     end
 end
 
@@ -1431,6 +2634,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     local s_bias = stock_num(stock, "fDriveBiasFront", 0.5)
     local s_traction = stock_num(stock, "fLowSpeedTractionLossMult", 1.0)
     local s_final_drive = stock_num(stock, "fFinalDriveRatio", 3.5)
+    local s_brake = stock_num(stock, "fBrakeForce", 1.0)
+    local s_deform = stock_num(stock, "fDeformationScale", 1.0)
     local s_traction_bias = stock_num(stock, "fTractionBias", 0.5)
     local s_grip: { [string]: number } = {}
     for _, name in ipairs(GRIP_SETS.all) do
@@ -1446,6 +2651,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         bias_mult = 1.0,
         traction_loss_mult = 1.0,
         final_drive_mult = 1.0,
+        brake_mult = 1.0,
+        deform_mult = 1.0,
         grip_mult = 1.0,
         low_speed_traction = s_traction,
     }
@@ -1459,7 +2666,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
             for k, v in pairs(u.stages[lvl]) do
                 if k == "power_mult" or k == "max_vel_mult" or k == "bias_mult"
                     or k == "traction_loss_mult" or k == "final_drive_mult"
-                    or k == "grip_mult" then
+                    or k == "brake_mult" or k == "deform_mult" or k == "grip_mult" then
                     p[k] = p[k] * v
                 else
                     p[k] = v
@@ -1509,8 +2716,13 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         traction_bias = math.clamp(traction_bias, 0.0, 1.0),
         drive_bias = math.clamp(drive_bias, 0.0, 1.0),
         -- fFinalDriveRatio: shorter final drive (higher number) = more wheel
-        -- torque and faster take-off.
+        -- torque and faster take-off. Take-Off also raises max_flat_vel by the
+        -- same multiplier (p.max_vel_mult), so the top speed stays stock.
         final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
+        -- Brakes: higher fBrakeForce = shorter stopping distance (always good).
+        brake_force = math.clamp(s_brake * p.brake_mult, 0.0, 100.0),
+        -- Reinforced Chassis: lower fDeformationScale = less crash deformation.
+        deform_scale = math.clamp(s_deform * p.deform_mult, 0.0, 10.0),
         grip_mult = math.clamp(p.grip_mult, 0.5, 4.0),
         grip_values = (function()
             local g: { [string]: number } = {}
@@ -1524,9 +2736,10 @@ end
 
 local function summary_of(profile: { [string]: any }): string
     return string.format(
-        "power=%.2fx speed%%=%.0f maxvel=%.1f trac=%.1f tbias=%.3f bias=%.2f drive=%.2f tire=x%.2f grip=%s kit=%s",
+        "power=%.2fx speed%%=%.0f maxvel=%.1f trac=%.1f tbias=%.3f bias=%.2f drive=%.2f brake=%.2f deform=%.2f tire=x%.2f grip=%s kit=%s",
         profile.power, profile.top_speed_pct, profile.max_flat_vel,
         profile.low_speed_traction, profile.traction_bias, profile.drive_bias, profile.final_drive,
+        profile.brake_force, profile.deform_scale,
         profile.grip_mult or 1.0,
         tostring(profile.reduce_grip), tostring(profile.drift_item)
     )
@@ -1587,11 +2800,18 @@ end
 -- of the same model stay separate; without a plate the handle is used (then the
 -- tiers last only while that car instance exists).
 local function menu_key(veh: any, mh: string): string
-    local plate = plate_of(veh)
-    if plate ~= nil then
-        return mh .. "|" .. plate
+    -- plate_of() goes through VISE::_GET_VEHICLE_PLATE_TEXT, a slow native
+    -- (~35-50 ms in game). Cache the identity per current vehicle instance; the
+    -- cache is cleared when leaving the car (leave_vehicle).
+    local vk = veh_key(veh)
+    local cache = CFG.menu_key_cache
+    if cache ~= nil and cache.vk == vk and cache.mh == mh then
+        return cache.key
     end
-    return mh .. "|@" .. veh_key(veh)
+    local plate = plate_of(veh)
+    local key = if plate ~= nil then mh .. "|" .. plate else mh .. "|@" .. vk
+    CFG.menu_key_cache = { vk = vk, mh = mh, key = key }
+    return key
 end
 
 local function resolve_text_label(label_hash: number): string?
@@ -1631,9 +2851,20 @@ local function wallet_balance(): number
     end
     local ok, v = pcall(vise.native.call, "VISE::_ADD_CASH", "u32,i64->i64", WALLET, 0)
     if ok and type(v) == "number" and v >= 0 then
+        CFG.wallet_cache = v
         return v
     end
     return -1
+end
+
+-- Cached wallet balance for purchase checks: VISE::_ADD_CASH is a slow native
+-- (~35-45 ms), so read it once when the menu opens / on car entry / after each
+-- charge instead of before every purchase.
+CFG.wallet_cached = function(): number
+    if CFG.wallet_cache ~= nil and CFG.wallet_cache >= 0 then
+        return CFG.wallet_cache
+    end
+    return wallet_balance()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1748,6 +2979,74 @@ local function set_handling(veh: any, field: string, value: number): boolean
     return res ~= nil and res.ok == 1
 end
 
+-- Batched handling read (plugin op "get_many"): one RPC for many fields.
+-- Returns nil when the plugin does not support the op (caller falls back to
+-- individual get_handling calls).
+CFG.get_handling_many = function(veh: any, fields: { string }): { [string]: number }?
+    local h = handle_hex(veh)
+    if h == nil or #fields == 0 then
+        return nil
+    end
+    local hs: { string } = {}
+    for _, name in ipairs(fields) do
+        table.insert(hs, tostring(field_hash(name)))
+    end
+    local res = core_call("get_many", { h = h, fs = table.concat(hs, ",") })
+    if res == nil or res.ok ~= 1 or type(res.vs) ~= "table" or #res.vs < #fields then
+        return nil
+    end
+    local out: { [string]: number } = {}
+    for i, name in ipairs(fields) do
+        local v = res.vs[i]
+        if type(v) == "number" and v == v and v > -1.0e20 then
+            out[name] = v
+        end
+    end
+    return out
+end
+
+-- Batched handling write (plugin op "set_many"): one RPC writes the fields and
+-- returns the readback values. Returns nil when unsupported.
+CFG.set_handling_many = function(veh: any, fields: { string }, values: { [string]: number }): { [string]: number }?
+    local h = handle_hex(veh)
+    if h == nil or #fields == 0 then
+        return nil
+    end
+    local hs: { string } = {}
+    local vs: { string } = {}
+    for _, name in ipairs(fields) do
+        local v = values[name]
+        if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then
+            return nil
+        end
+        table.insert(hs, tostring(field_hash(name)))
+        table.insert(vs, string.format("%.9g", v))
+    end
+    local res = core_call("set_many", { h = h, fs = table.concat(hs, ","), vs = table.concat(vs, ",") })
+    if res == nil or res.ok ~= 1 or type(res.vs) ~= "table" or #res.vs < #fields then
+        return nil
+    end
+    local out: { [string]: number } = {}
+    for i, name in ipairs(fields) do
+        local v = res.vs[i]
+        if type(v) == "number" and v == v and v > -1.0e20 then
+            out[name] = v
+        end
+    end
+    return out
+end
+
+-- Arms / clears the final-drive invariant watcher inside driftify-core.asi.
+-- The plugin enforces (stored final drive x max-speed factor == base) inside
+-- the cheap 'gear' RPC path, so no per-tick memory RPCs are needed from Lua.
+CFG.fd_arm = function(veh: any, base_fd: number?)
+    local h = if veh ~= nil then handle_hex(veh) else nil
+    if h == nil then
+        return
+    end
+    core_call("fd_set", { h = h, v = if type(base_fd) == "number" and base_fd > 0.0 then base_fd else 0.0 })
+end
+
 local function get_handling_raw(veh: any, offset: number): number?
     local h = handle_hex(veh)
     if h == nil then
@@ -1814,10 +3113,20 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
         end
     end
     local s: { [string]: number } = {}
-    for _, field in ipairs(APPLIED_FIELDS) do
-        local v = get_handling(veh, field)
-        if v ~= nil then
-            s[field] = v
+    local got = CFG.get_handling_many(veh, APPLIED_FIELDS)
+    if got ~= nil then
+        for _, field in ipairs(APPLIED_FIELDS) do
+            local v = got[field]
+            if v ~= nil then
+                s[field] = v
+            end
+        end
+    else
+        for _, field in ipairs(APPLIED_FIELDS) do
+            local v = get_handling(veh, field)
+            if v ~= nil then
+                s[field] = v
+            end
         end
     end
     if grip_core_level(veh) < 2 then
@@ -1891,8 +3200,8 @@ end
 -- ---------------------------------------------------------------------------
 -- The game's own automatic gearbox is kept for ratios, clutch, engine sound
 -- and reverse, but Driftify can take over the shift decisions:
---   mode 0 Stock Auto   : untouched game gearbox (default when no Take-Off tier)
---   mode 1 Driftify Auto: our RPM-based shift schedule (default with Take-Off)
+--   mode 0 Stock Auto   : untouched game gearbox (default unless Drift Kit T2+)
+--   mode 1 Driftify Auto: our RPM-based shift schedule (default with Drift Kit T2+)
 --   mode 2 Manual       : E / Q (keyboard) or D-Pad Up / Down (controller)
 -- Gear changes are forced with the game native
 -- VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR(veh, max, min); with max = min
@@ -1923,6 +3232,11 @@ local DRIVE: { [string]: any } = {
     down_rpm = 2600.0,
     limit_rpm = 7600.0,
     reverse_speed = 0.6, -- m/s below which the game may pick reverse / launch
+    -- Rev-limiter plateau detection: highest rpm seen in the current gear and
+    -- when it last rose. Lets low-revving cars whose limiter sits below the
+    -- configured upshift RPM still upshift instead of bouncing in one gear.
+    rpm_peak = 0.0,
+    rpm_peak_at = 0.0,
     -- Performance: controller runs at 20 Hz (not every frame); speed/gear are
     -- cached for the 5 Hz speedometer; layout is pure-Lua (no native reads).
     layout = "?",
@@ -2044,9 +3358,10 @@ DRIVE.mode_of = function(mkey: string?): number
         return math.clamp(math.floor(saved), 0, 2)
     end
     local t = TIERS[mkey]
-    if t ~= nil and ((t.final_drive or 0) > 0 or (t.drift_kit or 0) >= 2) then
-        -- A car with Take-Off or Drift Kit Assistances (T2+) gets Driftify Auto
-        -- for free so its shifts (and the drift gear hold) are handled.
+    if t ~= nil and (t.drift_kit or 0) >= 2 then
+        -- A car with Drift Kit Assistances (T2+) gets Driftify Auto for free so
+        -- its shifts (and the drift gear hold) are handled. Take-Off does NOT
+        -- switch the gearbox: the stock auto keeps handling the shorter gears.
         return 1
     end
     return 0
@@ -2120,6 +3435,8 @@ DRIVE.forget = function()
     DRIVE.cache_gear = nil
     DRIVE.cache_speed = nil
     DRIVE.cache_at = -1.0
+    DRIVE.rpm_peak = 0.0
+    DRIVE.rpm_peak_at = 0.0
 end
 
 -- Restores the game's stock gear range on the car Driftify was driving.
@@ -2292,11 +3609,11 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     if not DRIVE.is_enabled() then
         return
     end
-    -- Take-Off bought through the in-game mod shop can turn the default mode
-    -- into Driftify Auto while the car is already being driven.
+    -- Drift Kit T2 (Assistances) bought through the in-game mod shop can turn
+    -- the default mode into Driftify Auto while the car is already being driven.
     if DRIVE.mode == 0 and DRIVE.mkey ~= nil and CFG.drive_modes[DRIVE.mkey] == nil then
         local t = TIERS[DRIVE.mkey]
-        if t ~= nil and ((t.final_drive or 0) > 0 or (t.drift_kit or 0) >= 2) then
+        if t ~= nil and (t.drift_kit or 0) >= 2 then
             DRIVE.attach(veh, vkey, DRIVE.mkey)
         end
     end
@@ -2350,6 +3667,14 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     end
 
     local rpm = DRIVE.get_rpm(veh) or 0.0
+    if rpm > 0.0 and rpm > DRIVE.rpm_peak + 60.0 then
+        DRIVE.rpm_peak = rpm
+        DRIVE.rpm_peak_at = clock
+    end
+    -- True once the revs have sat at (or within ~7% of) the highest rpm seen
+    -- in this gear for 0.5 s: the car's own rev limiter is below up_rpm.
+    local rpm_plateau = DRIVE.rpm_peak > 0.0 and rpm >= DRIVE.rpm_peak * 0.93
+        and rpm >= 4200.0 and clock - DRIVE.rpm_peak_at >= 0.5
     local want = DRIVE.gear
     local cooldown = 0.4
 
@@ -2376,7 +3701,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             end
         end
         if rpm > 0 and clock - DRIVE.last_shift >= cooldown then
-            if want < top and rpm >= up_rpm then
+            if want < top and (rpm >= up_rpm or rpm_plateau) then
                 want += 1
             elseif want > 1 and rpm <= down_rpm then
                 local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
@@ -2402,7 +3727,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             end
         end
         if rpm > 0 and clock - DRIVE.last_shift >= 0.25 then
-            if want < top and rpm >= DRIVE.limit_rpm then
+            if want < top and (rpm >= DRIVE.limit_rpm or rpm_plateau) then
                 want += 1
             elseif want > 1 and rpm <= 1000.0 then
                 local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
@@ -2417,43 +3742,47 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         local old_g = DRIVE.gear
         DRIVE.gear = want
         DRIVE.last_shift = clock
+        DRIVE.rpm_peak = 0.0
+        DRIVE.rpm_peak_at = clock
         vise.log(string.format("[driftify] GEAR %s %d->%d rpm=%.0f speed=%.1f model=%s",
             if mode == 1 then "AUTO" else "MANUAL", old_g, want, rpm, speed, tostring(CUR_MH)))
         DRIVE.set_range(veh, want, want)
         DRIVE.last_max = want
         DRIVE.last_min = want
-        DRIVE.reassert_at = clock + 1.0
+        DRIVE.reassert_at = clock + 5.0
         return
     end
 
-    -- Keep the chosen gear held (the game may try to shift on its own).
-    if cur ~= DRIVE.gear or DRIVE.last_max ~= DRIVE.gear or DRIVE.last_min ~= DRIVE.gear or clock >= DRIVE.reassert_at then
+    -- Keep the chosen gear held: re-assert the game's gear range when the game
+    -- has moved the current gear away from the held one, the range was never
+    -- set for this gear, or every 5 s as a safety net (the old unconditional
+    -- 1 s re-assert called VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR every
+    -- second and was a measurable hitch source).
+    if cur ~= DRIVE.gear or DRIVE.last_max ~= DRIVE.gear or DRIVE.last_min ~= DRIVE.gear
+        or clock >= DRIVE.reassert_at then
         DRIVE.set_range(veh, DRIVE.gear, DRIVE.gear)
         DRIVE.last_max = DRIVE.gear
         DRIVE.last_min = DRIVE.gear
-        DRIVE.reassert_at = clock + 1.0
+        DRIVE.reassert_at = clock + 5.0
     end
 end
 
--- Always-on car speedometer panel (ui_kit UI.panel, no input blocking).
--- Car speedometer panel: 5 Hz update, compact text (fewer script sprites per
--- frame), reuses the drivetrain controller's cached speed/gear when active,
--- and only calls panel:set when a displayed value actually changed.
+-- Always-on car speedometer card (Direct2D, no input blocking). 5 Hz update,
+-- reuses the drivetrain controller's cached speed/gear when active, and only
+-- flips HUD.speed_* when a displayed value actually changed (the overlay then
+-- redraws only those changed frames).
 DRIVE.update_speed = function(veh: any)
-    if speed_panel == nil then
-        return
-    end
     if not CFG.speedo then
         if HUD.speed_shown then
-            speed_panel:hide()
             HUD.speed_shown = false
+            HUD.dirty = true
         end
         return
     end
     if veh == nil then
         if HUD.speed_shown then
-            speed_panel:hide()
             HUD.speed_shown = false
+            HUD.dirty = true
         end
         return
     end
@@ -2492,15 +3821,12 @@ DRIVE.update_speed = function(veh: any)
     local l2 = string.format("%s | %s", DRIVE.mode_short[mode + 1], DRIVE.layout or "?")
     if HUD.speed_val ~= val or HUD.speed_l1 ~= l1 or HUD.speed_l2 ~= l2 then
         HUD.speed_val, HUD.speed_l1, HUD.speed_l2 = val, l1, l2
-        speed_panel:set({
-            title = "SPEED",
-            value = val,
-            lines = { l1, l2 },
-            accent = true,
-        })
+        HUD.dirty = true
     end
-    speed_panel:show()
-    HUD.speed_shown = true
+    if not HUD.speed_shown then
+        HUD.speed_shown = true
+        HUD.dirty = true
+    end
 end
 
 CFG.sync_trans_ui = function()
@@ -2638,10 +3964,25 @@ local function push_prices_to_shop()
     if type(ms) ~= "table" or type(ms.set_price) ~= "function" then
         return
     end
+    -- Skip the 18 host set_price calls when no price changed (refresh_price_ui
+    -- runs on every menu open and after each action).
+    local sig_parts: { string } = {}
     for _, u in ipairs(UPGRADES) do
         local base = base_cost_of(u.id)
         for t = 1, MAX_TIER do
-            local price = math.floor(base * (STAGE_MULT[t] or 1.0))
+            table.insert(sig_parts, tostring(math.floor(base * (STAGE_MULT[t] or 1.0))))
+        end
+    end
+    local sig = table.concat(sig_parts, ",")
+    if CFG.shop_price_sig == sig then
+        return
+    end
+    CFG.shop_price_sig = sig
+    local i = 0
+    for _, u in ipairs(UPGRADES) do
+        for t = 1, MAX_TIER do
+            i += 1
+            local price = tonumber(sig_parts[i]) or 0
             pcall(ms.set_price, SHOP_ITEM[u.id][t], price)
         end
     end
@@ -2663,70 +4004,62 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     local okn = 0
     local total = 0
     local mism: { string } = {}
+    local prefetch_fields: { string } = {}
+    for _, fname in ipairs(APPLIED_FIELDS) do
+        table.insert(prefetch_fields, fname)
+    end
+    table.insert(prefetch_fields, "fMaxSpeedScale")
+    local live = CFG.get_handling_many(veh, prefetch_fields) or {}
+    local function live_get(name: string): number?
+        local lv = live[name]
+        if lv ~= nil then
+            return lv
+        end
+        return get_handling(veh, name)
+    end
 
-    -- VISE handling field: write only when the live value differs from target.
-    local function sync_field(name: string, value: number, lo: number, hi: number)
+    -- Plan every handling field first; writes are batched in one set_many RPC.
+    local writes: { [string]: number } = {}
+    local order: { string } = {}
+    local olds: { [string]: number? } = {}
+    local function plan(name: string, value: number, lo: number, hi: number)
         total += 1
         local v = math.clamp(value, lo, hi)
-        local cur = get_handling(veh, name)
+        local cur = live_get(name)
         if cur ~= nil and close_enough(cur, v) then
             okn += 1
             return
         end
-        local ok = set_handling(veh, name, v)
-        local rb = get_handling(veh, name)
-        if rb ~= nil and close_enough(rb, v) then
-            okn += 1
-        else
-            table.insert(mism, string.format("%s want %.3f got %s (was %s set=%s)", name, v, fmt_opt(rb, "%.3f"), fmt_opt(cur, "%.3f"), tostring(ok)))
+        if writes[name] == nil then
+            table.insert(order, name)
         end
+        writes[name] = v
+        olds[name] = cur
     end
 
-    -- Engine power: absolute multiplier (1.0 = stock), written through the VISE
-    -- handling setter. The included core writes C0C+0xB8 = value - 1.0 with the
-    -- active byte directly (absolute). Do NOT call the game native
-    -- SET_VEHICLE_CHEAT_POWER_INCREASE here: it is additive (adds its argument
-    -- to the stored torque delta), which stacked and broke Tier 2/3.
-    local function sync_power(value: number)
-        total += 1
-        local want = math.clamp(value, 0.5, 8.0)
-        local cur = get_handling(veh, "fCheatPowerIncrease")
-        if cur ~= nil and close_enough(cur, want) then
-            okn += 1
-            return
-        end
-        local ok_set = set_handling(veh, "fCheatPowerIncrease", want)
-        local rb = get_handling(veh, "fCheatPowerIncrease")
-        if ok_set and rb ~= nil and close_enough(rb, want) then
-            okn += 1
-        else
-            table.insert(mism, string.format("fCheatPowerIncrease want %.3f got %s (was %s set=%s)", want, fmt_opt(rb, "%.3f"), fmt_opt(cur, "%.3f"), tostring(ok_set)))
-        end
-    end
+    plan("fInitialDriveMaxFlatVel", p.max_flat_vel, 0.1, 300.0)
+    plan("fCheatPowerIncrease", math.clamp(p.power, 0.5, 8.0), 0.5, 8.0)
 
     -- Top speed %: game native MODIFY_VEHICLE_TOP_SPEED (C01+0x460, clamped).
-    local function sync_top_speed_pct(value: number)
-        total += 1
-        local want = math.clamp(value, -99.0, 100.0)
-        local cur = get_handling(veh, "fTopSpeedModifierPct")
+    total += 1
+    do
+        local want = math.clamp(p.top_speed_pct, -99.0, 100.0)
+        local cur = live_get("fTopSpeedModifierPct")
         if cur ~= nil and close_enough(cur, want) then
             okn += 1
-            return
-        end
-        local ok_native = pcall(vise.native.call, "VEHICLE::MODIFY_VEHICLE_TOP_SPEED", "h,f32->", veh, want)
-        local rb = get_handling(veh, "fTopSpeedModifierPct")
-        if ok_native and rb ~= nil and close_enough(rb, want) then
-            okn += 1
         else
-            table.insert(mism, string.format("fTopSpeedModifierPct want %.3f got %s (was %s native=%s)", want, fmt_opt(rb, "%.3f"), fmt_opt(cur, "%.3f"), tostring(ok_native)))
+            local ok_native = pcall(vise.native.call, "VEHICLE::MODIFY_VEHICLE_TOP_SPEED", "h,f32->", veh, want)
+            local rb = get_handling(veh, "fTopSpeedModifierPct")
+            if ok_native and rb ~= nil and close_enough(rb, want) then
+                okn += 1
+            else
+                table.insert(mism, string.format("fTopSpeedModifierPct want %.3f got %s (was %s native=%s)", want, fmt_opt(rb, "%.3f"), fmt_opt(cur, "%.3f"), tostring(ok_native)))
+            end
         end
     end
 
-    sync_field("fInitialDriveMaxFlatVel", p.max_flat_vel, 0.1, 300.0)
-    sync_power(p.power)
-    sync_top_speed_pct(p.top_speed_pct)
-    sync_field("fLowSpeedTractionLossMult", p.low_speed_traction, 0.0, 100.0)
-    sync_field("fTractionBias", p.traction_bias, 0.0, 1.0)
+    plan("fLowSpeedTractionLossMult", p.low_speed_traction, 0.0, 100.0)
+    plan("fTractionBias", p.traction_bias, 0.0, 1.0)
     local gl = grip_core_level(veh)
     if type(p.grip_values) == "table" then
         local gv_all = p.grip_values :: any
@@ -2734,7 +4067,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
             for _, name in ipairs(GRIP_SETS.friction) do
                 local gv = gv_all[name]
                 if type(gv) == "number" then
-                    sync_field(name, gv, 0.0, 100.0)
+                    plan(name, gv, 0.0, 100.0)
                 end
             end
         end
@@ -2742,12 +4075,14 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
             for _, name in ipairs(GRIP_SETS.caps) do
                 local gv = gv_all[name]
                 if type(gv) == "number" then
-                    sync_field(name, gv, 0.0, 100.0)
+                    plan(name, gv, 0.0, 100.0)
                 end
             end
         end
     end
-    sync_field("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
+    plan("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
+    plan("fBrakeForce", p.brake_force, 0.0, 100.0)
+    plan("fDeformationScale", p.deform_scale, 0.0, 10.0)
     -- The gearbox field is the physical final drive (stock x Take-Off) divided
     -- by the game's top-speed factor (C10+0x8C). Read the factor now, after
     -- sync_top_speed_pct: right after a pct change it still holds the previous
@@ -2755,12 +4090,40 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     -- new/old factor itself. The watcher below keeps the product invariant.
     local fd_field = p.final_drive
     if type(fd_field) == "number" then
-        local m_live = get_handling(veh, "fMaxSpeedScale")
+        local m_live = live_get("fMaxSpeedScale")
         if type(m_live) == "number" and m_live == m_live and m_live >= 0.05 then
             fd_field = math.clamp(fd_field / m_live, 0.1, 20.0)
         end
     end
-    sync_field("fFinalDriveRatio", fd_field, 0.1, 20.0)
+    plan("fFinalDriveRatio", fd_field, 0.1, 20.0)
+
+    if #order > 0 then
+        local rb_map = CFG.set_handling_many(veh, order, writes)
+        if rb_map ~= nil then
+            for _, name in ipairs(order) do
+                local want = writes[name]
+                local rb = rb_map[name]
+                if rb ~= nil and close_enough(rb, want) then
+                    okn += 1
+                else
+                    table.insert(mism, string.format("%s want %.3f got %s (was %s set=true)", name, want, fmt_opt(rb, "%.3f"), fmt_opt(olds[name], "%.3f")))
+                end
+            end
+        else
+            -- Plugin without set_many: per-field set + readback fallback.
+            for _, name in ipairs(order) do
+                local want = writes[name]
+                local cur = olds[name]
+                local ok_set = set_handling(veh, name, want)
+                local rb = get_handling(veh, name)
+                if ok_set and rb ~= nil and close_enough(rb, want) then
+                    okn += 1
+                else
+                    table.insert(mism, string.format("%s want %.3f got %s (was %s set=%s)", name, want, fmt_opt(rb, "%.3f"), fmt_opt(cur, "%.3f"), tostring(ok_set)))
+                end
+            end
+        end
+    end
 
     -- Reduce-grip flag: only call the native on a state change for this vehicle.
     total += 1
@@ -2833,10 +4196,11 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
         DRIVE.applied_layout[mkey] = CFG.drive_layouts[mkey]
     end
     FD.mult[vkey] = fd_mult
-    -- FD.target is the desired physical final drive (base product). The tick
+    -- FD.target is the desired physical final drive (base product). The plugin
     -- watcher keeps (stored final drive x max-speed factor) equal to it.
     FD.target[vkey] = if fd_mult > 1.0 or ts_factor > 1.0 + 1e-6 then prof.final_drive else nil
     FD.base[vkey] = prof.final_drive
+    CFG.fd_arm(veh, FD.target[vkey])
     return okn, total, mism
 end
 
@@ -2860,6 +4224,7 @@ local function revert_active(reason: string)
         DRIVE.applied_vk[mkey] = nil
         DRIFT_ADDED[mkey] = nil
     end
+    CFG.fd_arm(LAST_VEH, nil)
     FD.mult[vkey] = nil
     FD.target[vkey] = nil
     FD.base[vkey] = nil
@@ -2897,6 +4262,7 @@ local function leave_vehicle(reason: string)
     RUN.drifting = false
     RUN.slip_hold = 0.0
     if CUR_VKEY ~= nil then
+        CFG.fd_arm(LAST_VEH, nil)
         FD.mult[CUR_VKEY] = nil
         FD.target[CUR_VKEY] = nil
         FD.base[CUR_VKEY] = nil
@@ -2912,6 +4278,7 @@ local function leave_vehicle(reason: string)
         revert_active(reason)
     end
     CFG.cur_mkey = nil
+    CFG.menu_key_cache = nil
     CUR_VKEY = nil
     CUR_MH = nil
     CUR_TIERS = {}
@@ -2932,7 +4299,7 @@ local function charge(id: string, label: string, stage: number): boolean
         popup("Not charged", label .. ": cash native unavailable")
         return true
     end
-    local before = wallet_balance()
+    local before = CFG.wallet_cached()
     if before >= 0 and before < c then
         set_status(string.format("Not enough cash: %s", label))
         popup("Not enough cash", string.format("%s costs %s (wallet %s)", label, money(c), money(before)))
@@ -2954,6 +4321,11 @@ local function charge(id: string, label: string, stage: number): boolean
         return false
     end
     SPENT += c
+    CFG.wallet_cache = v
+    if v >= 0 then
+        SHOP_WALLET_LAST = v
+        SHOP_WALLET_DROP_UNTIL = 0.0
+    end
     save_prices()
     vise.log(string.format("[driftify] COST %s tier=%d price=%d wallet=%d", id, stage, c, v))
     popup("Charged " .. money(c), string.format("%s  (wallet %s)", label, money(v)))
@@ -2989,16 +4361,52 @@ local function clear_stats()
 end
 
 local function refresh_stats(veh: any)
+    -- Each call is timed into DBG.prof (rs_*) for the OPENCOST / MENUSYNCCOST
+    -- diagnostics so the slow ~250 ms call is named, not guessed.
+    local pf = DBG.prof
+    local t = CFG.now_ms()
     local mh = get_model_hex(veh)
+    pf.rs_model = (CFG.now_ms() or 0.0) - (t or 0.0)
     set_stat_row("st_title", vehicle_display_name(mh))
     set_stat_row("st_model", if mh ~= nil then mh else "?")
+    pf.rs_class, pf.rs_eng, pf.rs_body, pf.rs_emax, pf.rs_kit, pf.rs_slot = 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 
+    t = CFG.now_ms()
     local ok_cls, cls = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_CLASS", "h->i32", veh)
+    pf.rs_class = (CFG.now_ms() or 0.0) - (t or 0.0)
+    t = CFG.now_ms()
     local ok_eng, eng = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ENGINE_HEALTH", "h->f32", veh)
+    pf.rs_eng = (CFG.now_ms() or 0.0) - (t or 0.0)
+    t = CFG.now_ms()
     local ok_body, body = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_BODY_HEALTH", "h->f32", veh)
+    pf.rs_body = (CFG.now_ms() or 0.0) - (t or 0.0)
+    t = CFG.now_ms()
     local ok_emax, emax = pcall(vise.native.call, "VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED", "h->f32", veh)
-    local ok_kit, kit = pcall(vise.native.call, "VISE::_GET_VEHICLE_MOD_KIT_HASH", "h->u32", veh)
+    pf.rs_emax = (CFG.now_ms() or 0.0) - (t or 0.0)
+    -- VISE::_GET_VEHICLE_MOD_KIT_HASH is one of the slow VISE natives (~35-50 ms,
+    -- like _GET_VEHICLE_PLATE_TEXT). The mod kit does not change while sitting
+    -- in the menu, so cache it per vehicle instance instead of re-reading it on
+    -- every 1.5 s stats refresh.
+    local vk = veh_key(veh)
+    if DBG.kit_vk ~= vk then
+        DBG.kit_vk = vk
+        DBG.kit_val = nil
+    end
+    local kit = DBG.kit_val
+    local ok_kit = kit ~= nil
+    if kit == nil then
+        t = CFG.now_ms()
+        local okk, kv = pcall(vise.native.call, "VISE::_GET_VEHICLE_MOD_KIT_HASH", "h->u32", veh)
+        pf.rs_kit = (CFG.now_ms() or 0.0) - (t or 0.0)
+        if okk and type(kv) == "number" then
+            kit = kv
+            DBG.kit_val = kv
+            ok_kit = true
+        end
+    end
+    t = CFG.now_ms()
     local ok_slot, slot_item = pcall(vise.native.call, "VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", "h,u32->u32", veh, RACE_PREP_SLOT)
+    pf.rs_slot = (CFG.now_ms() or 0.0) - (t or 0.0)
 
     set_stat_row("st_class", if ok_cls and type(cls) == "number" then tostring(cls) else "?")
     set_stat_row("st_speed", if ok_emax and type(emax) == "number" then string.format("%.0f km/h", emax * 3.6) else "?")
@@ -3007,8 +4415,16 @@ local function refresh_stats(veh: any)
     set_stat_row("st_kit", if ok_kit and type(kit) == "number" then string.format("0x%08X", kit) else "?")
     set_stat_row("st_driftitem", if ok_slot and type(slot_item) == "number" then (if slot_item == DRIFT_ITEM then "Yes" else "No") else "?")
 
+    local stat_names: { string } = {}
     for _, f in ipairs(STATS_FIELDS) do
-        set_stat_row("st_f_" .. f[1], fmt_opt(get_handling(veh, f[1])))
+        table.insert(stat_names, f[1])
+    end
+    t = CFG.now_ms()
+    local sget = CFG.get_handling_many(veh, stat_names)
+    pf.rs_many = (CFG.now_ms() or 0.0) - (t or 0.0)
+    for _, f in ipairs(STATS_FIELDS) do
+        local v = if sget ~= nil then sget[f[1]] else get_handling(veh, f[1])
+        set_stat_row("st_f_" .. f[1], fmt_opt(v))
     end
 end
 
@@ -3297,9 +4713,10 @@ local function buy_tier(u: Upgrade)
     CUR_TIERS = eff
     local okn, total, mism = apply_for_current(veh, mh, vkey, string.format("TIER %s=%d", u.id, next_lvl))
     current_model_hex = mh
-    -- Buying Take-Off on a car with no explicit transmission mode switches it
-    -- to Driftify Auto so its shifts are handled by the custom drivetrain.
-    if u.id == "final_drive" and CFG.drive_modes[key] == nil and DRIVE.vkey == vkey then
+    -- Buying Drift Kit T2 (Assistances) on a car with no explicit transmission
+    -- mode switches it to Driftify Auto so its shifts are handled by the custom
+    -- drivetrain. Take-Off leaves the gearbox alone (stock auto).
+    if u.id == "drift_kit" and next_lvl >= 2 and CFG.drive_modes[key] == nil and DRIVE.vkey == vkey then
         DRIVE.attach(veh, vkey, key)
     end
     sync_ui_from_tiers()
@@ -3350,6 +4767,7 @@ local function reset_car_tiers()
     -- Let the pending removals settle before the tick reads the slots again.
     shop_mute_until = clock + 1.5
     SHOP_COMMITTED[vkey] = {}
+    CFG.shop_scan.vk = nil
     SHOP_WALLET_LAST = -1
     SHOP_WALLET_DROP_UNTIL = 0.0
     SHOP_PENDING_STABLE = 0
@@ -3363,6 +4781,7 @@ local function reset_car_tiers()
     DRIVE.applied_front[mkey] = nil
     DRIVE.applied_layout[mkey] = nil
     DRIFT_ADDED[mkey] = nil
+    CFG.fd_arm(veh, nil)
     FD.mult[vkey] = nil
     FD.target[vkey] = nil
     FD.base[vkey] = nil
@@ -3428,7 +4847,7 @@ local function make_options_menu(): any
         if confirm_arm("reset_car", "reset this car to stock (free)") then
             reset_car_tiers()
         end
-    end, { id = "reset_car", badge = "Free", desc = "Clears tiers/shop items; restores stock values." })
+    end, { id = "reset_car", badge = "Free", desc = "Clears tiers; restores stock." })
     CONFIRM_ROW["reset_car"] = reset_row
     CONFIRM_BACKUP["reset_car"] = "Free"
     -- Rebindable menu shortcut: cycles keyboard key and controller combo.
@@ -3450,7 +4869,7 @@ local function make_options_menu(): any
         end
         set_status("Menu key: " .. CFG.menu_key)
     end, { id = "menu_key", badge = CFG.menu_key,
-           desc = "Cycles the keyboard shortcut that opens and closes Driftify." })
+           desc = "Menu shortcut key." })
     local pad_row: any
     pad_row = UI.action("Menu key (controller)", function()
         CFG.menu_pad = (CFG.menu_pad % #CFG.menu_pads) + 1
@@ -3463,7 +4882,7 @@ local function make_options_menu(): any
         end
         set_status("Controller menu key: " .. b.label)
     end, { id = "menu_pad", badge = (CFG.menu_pads[CFG.menu_pad] or CFG.menu_pads[1]).label,
-           desc = "Cycles the controller combo that opens and closes Driftify." })
+           desc = "Menu shortcut pad." })
     local units_row: any
     units_row = UI.action("Speed units", function()
         CFG.speed_unit = (CFG.speed_unit + 1) % 2
@@ -3479,12 +4898,21 @@ local function make_options_menu(): any
     local speedo_row = UI.toggle("Speedometer HUD", CFG.speedo, function(on: boolean)
         CFG.speedo = on
         save_cfg()
-        if not on and speed_panel ~= nil and HUD.speed_shown then
-            speed_panel:hide()
+        HUD.dirty = true
+        if not on and HUD.speed_shown then
             HUD.speed_shown = false
         end
         set_status("Speedometer HUD " .. (if on then "ON" else "OFF"))
-    end, { id = "speedo", desc = "ON: Driftify's speed panel. OFF: hidden for another speedo mod." })
+    end, { id = "speedo", desc = "ON: speed HUD. OFF: hidden." })
+    local drift_meter_row = UI.toggle("Drift meter", CFG.drift_meter, function(on: boolean)
+        CFG.drift_meter = on
+        save_cfg()
+        HUD.dirty = true
+        if not on and HUD.drift_visible then
+            HUD.drift_visible = false
+        end
+        set_status("Drift meter " .. (if on then "ON" else "OFF"))
+    end, { id = "drift_meter", desc = "ON: drift combo card. OFF: hidden." })
     local drive_row = UI.toggle("Custom drivetrain", CFG.drive_enabled, function(on: boolean)
         CFG.drive_enabled = on
         save_cfg()
@@ -3492,10 +4920,10 @@ local function make_options_menu(): any
         local note = if on and DRIVE.kero.active then " (Kerosene drivetrain active: paused)" else ""
         set_status("Custom drivetrain " .. (if on then "ON" else "OFF") .. note)
         CFG.sync_trans_ui()
-    end, { id = "drive_enabled", desc = "Driftify Auto/Manual shifting. OFF: stock gearbox. Auto-pauses while Kerosene's drivetrain is on." })
+    end, { id = "drive_enabled", desc = "Driftify Auto/Manual. OFF = stock." })
     local kero_row = UI.info("Kerosene drivetrain", DRIVE.kerosene_text(), {
         id = "kerosene",
-        desc = "Kerosene's Drivetrain & Sound state. ACTIVE pauses Driftify's drivetrain.",
+        desc = "Kerosene drivetrain state.",
     })
     return UI.menu("Options", {
         reset_row,
@@ -3503,6 +4931,7 @@ local function make_options_menu(): any
         pad_row,
         units_row,
         speedo_row,
+        drift_meter_row,
         drive_row,
         kero_row,
         UI.toggle("Auto-apply on entry", CFG.auto_apply, function(on: boolean)
@@ -3537,7 +4966,7 @@ local function make_options_menu(): any
                 end
             end
             set_status("Auto-apply " .. (if on then "ON" else "OFF"))
-        end, { id = "auto_apply", desc = "Apply this car's saved tiers when you get in." }),
+        end, { id = "auto_apply", desc = "Apply saved tiers on entry." }),
         UI.toggle("Sticky upgrades", CFG.sticky, function(on: boolean)
             CFG.sticky = on
             save_cfg()
@@ -3546,7 +4975,7 @@ local function make_options_menu(): any
             else
                 set_status("Sticky OFF: stock restored on exit")
             end
-        end, { id = "sticky", desc = "ON: upgrades stay on the car when you get out." }),
+        end, { id = "sticky", desc = "ON: upgrades stay on car." }),
     })
 end
 
@@ -3560,14 +4989,14 @@ local function make_trans_menu(): any
         if not DRIVE.set_mode(veh, mkey, math.clamp(idx - 1, 0, 2)) then
             CFG.sync_trans_ui()
         end
-    end, { id = "trans_mode", desc = "Stock Auto, Driftify Auto, or Manual (E/Q or D-pad Up/Down)." })
-    local gear_row = UI.info("Gear", "-", { id = "trans_gear", desc = "Current gear / mode for this car." })
+    end, { id = "trans_mode", desc = "Stock / Driftify Auto / Manual." })
+    local gear_row = UI.info("Gear", "-", { id = "trans_gear", desc = "Current gear / mode." })
     local up_rpm_row = UI.slider("Upshift RPM", {
         id = "shift_up_rpm",
         min = 4000, max = 9000, step = 100,
         value = DRIVE.up_rpm_of(CFG.cur_mkey),
         format = "%d",
-        desc = "Driftify Auto upshift RPM (per car).",
+        desc = "Auto upshift RPM.",
     }, function(v: number)
         local veh = get_current_vehicle()
         local mh = if veh ~= nil then get_model_hex(veh) else nil
@@ -3587,7 +5016,7 @@ local function make_trans_menu(): any
         min = 1000, max = 5000, step = 100,
         value = DRIVE.down_rpm_of(CFG.cur_mkey),
         format = "%d",
-        desc = "Driftify Auto downshift RPM (per car).",
+        desc = "Auto downshift RPM.",
     }, function(v: number)
         local veh = get_current_vehicle()
         local mh = if veh ~= nil then get_model_hex(veh) else nil
@@ -3637,7 +5066,7 @@ end
 
 local function make_drift_rows(): { any }
     local rows: { any } = {
-        UI.info("Car", "Not in a vehicle", { id = "car_name", desc = "Shop items + F5 tiers for this car only." }),
+        UI.info("Car", "Not in a vehicle", { id = "car_name", desc = "Per-car upgrades." }),
         UI.info("Status", status_text, { id = "status" }),
     }
     for _, r in ipairs(make_tier_rows("drift")) do
@@ -3658,7 +5087,7 @@ local function make_drift_rows(): { any }
             popup("Not charged", "Drivetrain: cash native unavailable")
             return
         end
-        local before = wallet_balance()
+        local before = CFG.wallet_cached()
         if cost > 0 then
             if before >= 0 and before < cost then
                 set_status(string.format("Not enough cash: Drivetrain costs %s", money(cost)))
@@ -3672,6 +5101,8 @@ local function make_drift_rows(): { any }
                 popup("Charge failed", "Drivetrain unlock: cash native error")
                 return
             end
+            CFG.wallet_cache = v
+            if v >= 0 then SHOP_WALLET_LAST = v end
             vise.log(string.format("[driftify] DRIVETRAIN UNLOCK price=%d wallet=%d -> %d", cost, before, v))
         end
         CFG.drivetrain_unlocked = true
@@ -3700,8 +5131,8 @@ local function make_drift_rows(): { any }
         local mkey = menu_key(veh, mh)
         local cur_name = DRIVE.layout_of(CFG.layout_bias_of(mkey))
         local next_bias = if cur_name == "RWD" then 0.5 elseif cur_name == "AWD" then 1.0 else 0.0
+        local prev_bias = CFG.drive_layouts[mkey]
         CFG.drive_layouts[mkey] = next_bias
-        save_tiers()
         CFG.cur_mkey = mkey
         capture_stock(veh, mh, mkey)
         if CUR_VKEY ~= vkey or CUR_MH ~= mh then
@@ -3711,15 +5142,31 @@ local function make_drift_rows(): { any }
             CUR_TIERS = compute_tiers(veh, mh)
             current_model_hex = mh
         end
-        local okn, total, mism = apply_for_current(veh, mh, vkey, "DRIVETRAIN")
+        -- Only fDriveBiasFront changes: write it directly instead of running
+        -- the full profile sweep.
+        local cur_bias = get_handling(veh, "fDriveBiasFront")
+        local set_ok = set_handling(veh, "fDriveBiasFront", next_bias)
+        local rb_bias = get_handling(veh, "fDriveBiasFront")
+        local ok_bias = set_ok and rb_bias ~= nil and math.abs(rb_bias - next_bias) <= 0.001
+        local layout_name = DRIVE.layout_of(next_bias)
+        if ok_bias then
+            save_tiers()
+            DRIVE.layout = layout_name
+            DRIVE.applied_layout[mkey] = next_bias
+            vise.log(string.format("[driftify] APPLY DRIVETRAIN model=%s ok=1/1 bias=%.2f", mh, next_bias))
+        else
+            CFG.drive_layouts[mkey] = prev_bias
+            DRIVE.layout = DRIVE.layout_of(CFG.layout_bias_of(mkey))
+            vise.log(string.format("[driftify] DRIVETRAIN FAILED model=%s want=%.2f got=%s was=%s set=%s",
+                mh, next_bias, tostring(rb_bias), tostring(cur_bias), tostring(set_ok)))
+        end
         sync_ui_from_tiers()
         CFG.sync_drivetrain_ui()
         refresh_stats(veh)
-        local layout_name = DRIVE.layout_of(next_bias)
-        if #mism == 0 then
-            set_status(string.format("Drivetrain: %s (%d/%d)", layout_name, okn, total))
+        if ok_bias then
+            set_status(string.format("Drivetrain: %s (1/1)", layout_name))
         else
-            set_status(string.format("Drivetrain %s: %d failed", layout_name, #mism))
+            set_status(string.format("Drivetrain %s: failed", layout_name))
         end
     end
     dt_unlock_row = UI.action("Unlock Drivetrain Swap", dt_unlock_buy, {
@@ -3728,20 +5175,20 @@ local function make_drift_rows(): { any }
             local dc = base_cost_of("drivetrain_swap")
             return if dc > 0 then money(dc) else "Free"
         end)(),
-        desc = "One-time unlock: switch RWD / AWD / FWD per car.",
+        desc = "One-time RWD / AWD / FWD unlock.",
         hidden = CFG.drivetrain_unlocked,
     })
     dt_layout_row = UI.action("Drivetrain Layout", dt_cycle, {
         id = "drivetrain_layout",
         badge = DRIVE.layout_of(CFG.layout_bias_of(CFG.cur_mkey)),
-        desc = "Per car: press to cycle RWD -> AWD -> FWD.",
+        desc = "Per car: RWD -> AWD -> FWD.",
         hidden = not CFG.drivetrain_unlocked,
     })
     CFG.ui_dt_unlock = dt_unlock_row
     CFG.ui_dt_layout = dt_layout_row
     CFG.drivetrain_menu = UI.menu("Drivetrain", { dt_unlock_row, dt_layout_row })
     table.insert(rows, UI.submenu("Drivetrain", CFG.drivetrain_menu, {
-        id = "drivetrain_menu", desc = "Switch RWD / AWD / FWD (one-time unlock).",
+        id = "drivetrain_menu", desc = "RWD / AWD / FWD swap.",
     }))
     -- Drift Settings: Front Grip is a one-time unlock (default $20,000, price
     -- editable in Prices) that reveals a 0.50-0.85 fTractionBias slider.
@@ -3757,7 +5204,7 @@ local function make_drift_rows(): { any }
             popup("Not charged", "Front Grip: cash native unavailable")
             return
         end
-        local before = wallet_balance()
+        local before = CFG.wallet_cached()
         if cost > 0 then
             if before >= 0 and before < cost then
                 set_status(string.format("Not enough cash: Front Grip costs %s", money(cost)))
@@ -3771,6 +5218,8 @@ local function make_drift_rows(): { any }
                 popup("Charge failed", "Front Grip unlock: cash native error")
                 return
             end
+            CFG.wallet_cache = v
+            if v >= 0 then SHOP_WALLET_LAST = v end
             vise.log(string.format("[driftify] FRONT GRIP UNLOCK price=%d wallet=%d -> %d", cost, before, v))
         end
         CFG.front_grip_unlocked = true
@@ -3793,7 +5242,7 @@ local function make_drift_rows(): { any }
             local fp = base_cost_of("front_grip")
             return if fp > 0 then money(fp) else "Free"
         end)(),
-        desc = "One-time unlock for the Front Grip slider.",
+        desc = "One-time Front Grip unlock.",
         hidden = CFG.front_grip_unlocked,
     })
     slider_row = UI.slider("Front Grip", {
@@ -3855,56 +5304,56 @@ local function make_drift_rows(): { any }
             CFG.assist.reset()
         end
         set_status("Drift assist " .. (if on then "ON" else "OFF"))
-    end, { id = "drift_assist", desc = "Drift Kit aids: throttle, counter-steer, gear hold." })
+    end, { id = "drift_assist", desc = "Throttle, counter-steer, gear hold." })
     CFG.ui_front_unlock = unlock_row
     CFG.ui_front_slider = slider_row
     CFG.ui_drift_assist = assist_row
     CFG.drift_settings_menu = UI.menu("Drift Settings", { unlock_row, slider_row, assist_row })
     table.insert(rows, UI.submenu("Drift Settings", CFG.drift_settings_menu, {
-        id = "drift_settings", desc = "Front Grip + Drift assist toggle.",
+        id = "drift_settings", desc = "Front Grip + assist.",
     }))
     table.insert(rows, UI.submenu("Options", CFG.options_menu, {
-        id = "options", desc = "Reset, menu keys, auto-apply, sticky.",
+        id = "options", desc = "Reset, keys, toggles.",
     }))
     return rows
 end
 
 local function make_handling_rows(): { any }
     local rows: { any } = {
-        UI.info("Car", "Not in a vehicle", { id = "car_name", desc = "Shop items + F5 tiers for this car only." }),
+        UI.info("Car", "Not in a vehicle", { id = "car_name", desc = "Per-car upgrades." }),
         UI.info("Status", status_text, { id = "status" }),
     }
-    CFG.traction_menu = UI.menu("Traction", make_tier_rows("traction"))
+    CFG.traction_menu = UI.menu("Traction (WIP)", make_tier_rows("traction"))
     CFG.trans_menu = make_trans_menu()
     local inserted_traction = false
     local inserted_trans = false
     for _, r in ipairs(make_tier_rows("handling")) do
         table.insert(rows, r)
         if r.id == "engine_power" then
-            table.insert(rows, UI.submenu("Traction", CFG.traction_menu, {
-                id = "traction", desc = "Low-speed launch grip and high-speed tyre grip.",
+            table.insert(rows, UI.submenu("Traction (WIP)", CFG.traction_menu, {
+                id = "traction", desc = "Not working properly (WIP). Launch + grip.",
             }))
             inserted_traction = true
         end
         if r.id == "final_drive" then
             table.insert(rows, UI.submenu("Transmission", CFG.trans_menu, {
-                id = "transmission", desc = "Custom drivetrain: Stock / Auto / Manual.",
+                id = "transmission", desc = "Stock / Auto / Manual gearbox.",
             }))
             inserted_trans = true
         end
     end
     if not inserted_traction then
-        table.insert(rows, UI.submenu("Traction", CFG.traction_menu, {
-            id = "traction", desc = "Low-speed launch grip and high-speed tyre grip.",
+        table.insert(rows, UI.submenu("Traction (WIP)", CFG.traction_menu, {
+            id = "traction", desc = "Not working properly (WIP). Launch + grip.",
         }))
     end
     if not inserted_trans then
         table.insert(rows, UI.submenu("Transmission", CFG.trans_menu, {
-            id = "transmission", desc = "Custom drivetrain: Stock / Auto / Manual.",
+            id = "transmission", desc = "Stock / Auto / Manual gearbox.",
         }))
     end
     table.insert(rows, UI.submenu("Options", CFG.options_menu, {
-        id = "options", desc = "Reset, menu keys, auto-apply, sticky.",
+        id = "options", desc = "Reset, keys, toggles.",
     }))
     return rows
 end
@@ -3960,20 +5409,20 @@ local function make_stats_rows(): { any }
         table.insert(rows, UI.info(f[2], "-", { id = "st_f_" .. f[1] }))
     end
     table.insert(rows, UI.submenu("Debug tools", UI.menu("Debug tools", make_debug_rows()), {
-        id = "debug_tools", desc = "Probes, handling scans and bias tests.",
+        id = "debug_tools", desc = "Probes and scans.",
     }))
     return rows
 end
 
 local function make_club_rows(): { any }
     return {
-        UI.info("Rank", "-", { id = "club_rank", desc = "Earn Drift Points by drifting; every rank pays cash." }),
-        UI.info("Career", "0 pts", { id = "club_points", desc = "All Drift Points banked so far." }),
+        UI.info("Rank", "-", { id = "club_rank", desc = "Drift to earn points and cash." }),
+        UI.info("Career", "0 pts", { id = "club_points", desc = "All banked Drift Points." }),
         UI.info("Next", "-", { id = "club_next" }),
-        UI.info("Combo", "0 pts", { id = "club_combo", desc = string.format("Grows while sliding at 20+ deg; deeper angles pay more. Banks %.1f s after the slide ends.", DRIFT_BANK_HOLD) }),
-        UI.info("Multiplier", "x1.0", { id = "club_mult", desc = "Distance: +0.5x per 15 m, up to x5. Angle adds up to x2.0." }),
-        UI.info("Best", "0 pts", { id = "club_best", desc = "Biggest single banked combo." }),
-        UI.info("Earned", "$0", { id = "club_earned", desc = "Cash bonuses paid by Drift Club ranks." }),
+        UI.info("Combo", "0 pts", { id = "club_combo", desc = string.format("20+ deg slide; banks %.1f s after.", DRIFT_BANK_HOLD) }),
+        UI.info("Multiplier", "x1.0", { id = "club_mult", desc = "Dist +0.5x/15m (x5); angle x2." }),
+        UI.info("Best", "0 pts", { id = "club_best", desc = "Best single banked combo." }),
+        UI.info("Earned", "$0", { id = "club_earned", desc = "Rank cash bonuses." }),
         UI.action("Bank combo now", function()
             if RUN.combo_dist >= DRIFT_MIN_BANK_M and RUN.combo >= 1.0 then
                 bank_combo()
@@ -3981,7 +5430,7 @@ local function make_club_rows(): { any }
             else
                 set_status("No drift combo to bank")
             end
-        end, { id = "club_bank", badge = "Free", desc = "Banks the current slide combo now." }),
+        end, { id = "club_bank", badge = "Free", desc = "Bank current combo." }),
     }
 end
 
@@ -4054,13 +5503,32 @@ page = UI.page({
         { name = "Prices", rows = make_price_rows() },
     },
     on_open = function()
+        -- Every call is timed into DBG.prof for the OPENCOST diagnostic.
+        local pf = DBG.prof
+        local t = CFG.now_ms()
         confirm_clear()
+        -- Refresh the cached wallet once per menu open (VISE::_ADD_CASH is a
+        -- slow native); purchases then check/charge from the cache.
+        t = CFG.now_ms()
+        if vise.native.available() then
+            wallet_balance()
+        end
+        pf.wallet = (CFG.now_ms() or 0.0) - (t or 0.0)
         local veh = get_current_vehicle()
         current_model_hex = if veh ~= nil then get_model_hex(veh) else nil
+        t = CFG.now_ms()
         sync_ui_from_tiers()
+        pf.syncui = (CFG.now_ms() or 0.0) - (t or 0.0)
+        t = CFG.now_ms()
         sync_club_ui()
+        pf.club = (CFG.now_ms() or 0.0) - (t or 0.0)
+        t = CFG.now_ms()
         refresh_price_ui()
+        pf.prices = (CFG.now_ms() or 0.0) - (t or 0.0)
+        t = CFG.now_ms()
         CFG.sync_trans_ui()
+        pf.trans = (CFG.now_ms() or 0.0) - (t or 0.0)
+        t = CFG.now_ms()
         if veh ~= nil then
             refresh_stats(veh)
             stats_seen_key = veh_key(veh)
@@ -4068,6 +5536,7 @@ page = UI.page({
             clear_stats()
             stats_seen_key = nil
         end
+        pf.stats = (CFG.now_ms() or 0.0) - (t or 0.0)
         stats_elapsed = 0.0
     end,
 })
@@ -4116,11 +5585,82 @@ local function block_game_controls(): boolean
 end
 
 -- ---------------------------------------------------------------------------
+-- Direct2D driving HUD sync (drift meter + speedometer; no ui_kit)
+-- ---------------------------------------------------------------------------
+
+-- Sends the two driving HUD cards to driftify-core.asi only when a visible
+-- card's content or visibility actually changed. Stored on the HUD table so it
+-- adds no extra top-level locals (Luau's 200-register chunk limit).
+--   * Both hidden: one tiny "both hidden" event on the transition, then a
+--     branch-only early-out (no table/string allocation per tick).
+--   * Visible: runs only when HUD.dirty was set by the code that changed a
+--     displayed field / flag, or when the menu opened/closed (busy flips).
+--     A hidden card's strings are never sent, so drift scoring text changes
+--     with the Drift meter OFF cost nothing.
+HUD.sync = function()
+    local busy = if type(UI.busy) == "function" then UI.busy() else false
+    local drift_vis = (not busy) and HUD.drift_visible and CFG.drift_meter
+    local speed_vis = (not busy) and HUD.speed_shown and CFG.speedo
+    local ev = (vise :: any).events
+    if type(ev) ~= "table" or type(ev.emit) ~= "function" then
+        return
+    end
+    if not drift_vis and not speed_vis then
+        if HUD.sync_hidden then
+            return
+        end
+        HUD.sync_hidden = true
+        HUD.sync_busy = busy
+        HUD.dirty = false
+        pcall(ev.emit, "driftify:hud", {
+            drift = { visible = false },
+            speed = { visible = false },
+        })
+        return
+    end
+    if not HUD.dirty and HUD.sync_busy == busy and not HUD.sync_hidden then
+        return
+    end
+    HUD.dirty = false
+    HUD.sync_hidden = false
+    HUD.sync_busy = busy
+    local payload: any = {}
+    if drift_vis then
+        payload.drift = {
+            visible = true,
+            title = HUD.drift_title,
+            value = HUD.drift_value,
+            lines = { HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 },
+        }
+    else
+        payload.drift = { visible = false }
+    end
+    if speed_vis then
+        payload.speed = {
+            visible = true,
+            title = "SPEED",
+            value = HUD.speed_val,
+            lines = { HUD.speed_l1, HUD.speed_l2 },
+        }
+    else
+        payload.speed = { visible = false }
+    end
+    pcall(ev.emit, "driftify:hud", payload)
+end
+
+-- ---------------------------------------------------------------------------
 -- Main tick
 -- ---------------------------------------------------------------------------
 
 vise.on_tick(function(dt: number)
     clock += dt
+    DBG.t0 = CFG.now_ms()
+    DBG.td0, DBG.td1, DBG.tf0, DBG.tf1, DBG.ts0, DBG.ts1 = DBG.t0, DBG.t0, DBG.t0, DBG.t0, DBG.t0, DBG.t0
+    DBG.tbk_sum, DBG.tbk_save, DBG.tbk_total = 0.0, 0.0, 0.0
+    DBG.tcmb, DBG.tblk, DBG.tmn, DBG.tas = 0.0, 0.0, 0.0, 0.0
+    DBG.tmn0, DBG.tcmb0, DBG.tblk0, DBG.tas0 = nil, nil, nil, nil
+    DBG.topn, DBG.p_club, DBG.p_trans, DBG.p_stats = 0.0, 0.0, 0.0, 0.0
+    DBG.tcmb_hit = nil
     if arm_id ~= nil and clock > arm_until then
         confirm_clear()
     end
@@ -4132,7 +5672,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded v0.0.1 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.2.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms = (vise :: any).modshop
         if type(ms) == "table" and type(ms.status) == "function" then
@@ -4160,20 +5700,31 @@ vise.on_tick(function(dt: number)
         end
     end
 
+    DBG.tui0 = CFG.now_ms()
     UI.tick(dt)
+    DBG.tui1 = CFG.now_ms()
 
     -- Rebindable menu shortcut (keyboard key or controller combo): toggles the
     -- Driftify page. Uses its own combo id so changing the binding takes
     -- effect immediately without reloading the script.
     if UI.input ~= nil and UI.input.combo ~= nil then
         local pb = CFG.menu_pads[CFG.menu_pad] or CFG.menu_pads[1]
-        if UI.input.combo("driftify_open", CFG.menu_key, pb.pad) then
+        DBG.tcmb0 = CFG.now_ms()
+        DBG.tcmb_hit = UI.input.combo("driftify_open", CFG.menu_key, pb.pad)
+        DBG.tcmb = (CFG.now_ms() or 0.0) - (DBG.tcmb0 or 0.0)
+        if DBG.tcmb_hit then
+            DBG.topn0 = CFG.now_ms()
             UI.toggle_open(page)
+            DBG.topn = (CFG.now_ms() or 0.0) - (DBG.topn0 or 0.0)
         end
     end
 
     local veh = get_current_vehicle()
     local is_open = UI.is_open(page)
+    if CFG.menu_logged_open ~= is_open then
+        CFG.menu_logged_open = is_open
+        vise.log(if is_open then "[driftify] MENU open" else "[driftify] MENU closed")
+    end
 
     -- While the Driftify menu is open, switch the player's gameplay controls off
     -- and block the firing / vehicle actions EVERY tick, AFTER ui_kit ticked:
@@ -4181,7 +5732,9 @@ vise.on_tick(function(dt: number)
     -- (including INPUT_ATTACK) and would otherwise re-enable firing for the rest
     -- of the frame. Restore control as soon as the page closes.
     if is_open then
+        DBG.tblk0 = CFG.now_ms()
         block_game_controls()
+        DBG.tblk = (CFG.now_ms() or 0.0) - (DBG.tblk0 or 0.0)
         game_control_off = true
     elseif game_control_off then
         pcall(vise.native.call, "PLAYER::SET_PLAYER_CONTROL", "i32,i32,i32->", 0, 1, 0)
@@ -4189,11 +5742,16 @@ vise.on_tick(function(dt: number)
     end
 
     if is_open then
+        DBG.tmn0 = CFG.now_ms()
         club_elapsed += dt
         if club_elapsed >= 0.5 then
             club_elapsed = 0.0
+            DBG.tclub0 = CFG.now_ms()
             sync_club_ui()
+            DBG.p_club = (CFG.now_ms() or 0.0) - (DBG.tclub0 or 0.0)
+            DBG.ttrans0 = CFG.now_ms()
             CFG.sync_trans_ui()
+            DBG.p_trans = (CFG.now_ms() or 0.0) - (DBG.ttrans0 or 0.0)
         end
         wallet_elapsed += dt
         if wallet_elapsed >= 1.5 then
@@ -4201,14 +5759,16 @@ vise.on_tick(function(dt: number)
             if list_prices ~= nil then
                 local wr = list_prices:get("pr_wallet")
                 if wr ~= nil then
-                    local w = wallet_balance()
+                    local w = if CFG.wallet_cache ~= nil then CFG.wallet_cache else -1
                     wr.text = if w >= 0 then money(w) else "?"
                 end
             end
         end
+        DBG.tmn = (CFG.now_ms() or 0.0) - (DBG.tmn0 or 0.0)
     else
         wallet_elapsed = 0.0
         club_elapsed = 0.0
+        DBG.tmn0 = nil
     end
 
     if veh ~= nil then
@@ -4218,11 +5778,10 @@ vise.on_tick(function(dt: number)
             if stats_seen_key ~= vk or stats_elapsed >= 1.5 then
                 stats_elapsed = 0.0
                 stats_seen_key = vk
+                DBG.tmn0 = CFG.now_ms()
                 refresh_stats(veh)
-                -- F5 purchases charge the wallet too; keep the shop watcher's
-                -- baseline current while the F5 menu is open.
-                SHOP_WALLET_LAST = wallet_balance()
-                SHOP_WALLET_DROP_UNTIL = 0.0
+                DBG.p_stats = (CFG.now_ms() or 0.0) - (DBG.tmn0 or 0.0)
+                DBG.tmn = DBG.tmn + DBG.p_stats
             end
         end
 
@@ -4260,6 +5819,7 @@ vise.on_tick(function(dt: number)
                 -- tiers (the shop previews items by temporarily installing them
                 -- in the vehicle slot, so slots are never adopted on entry).
                 SHOP_COMMITTED[vk] = {}
+                CFG.shop_scan.vk = nil
                 SHOP_WALLET_LAST = wallet_balance()
                 SHOP_WALLET_DROP_UNTIL = 0.0
                 SHOP_PENDING_STABLE = 0
@@ -4292,6 +5852,7 @@ vise.on_tick(function(dt: number)
                     FD.mult[vk] = fd_mult
                     FD.target[vk] = if fd_mult > 1.0 or ts_factor > 1.0 + 1e-6 then expected.final_drive else nil
                     FD.base[vk] = expected.final_drive
+                    CFG.fd_arm(veh, FD.target[vk])
                     if has_tiers(eff) then
                         set_status(string.format("%s %d/%d cached", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER))
                     else
@@ -4372,7 +5933,7 @@ vise.on_tick(function(dt: number)
                     end
                 end
             end
-            if clock >= shop_mute_until then
+            if buy_pressed and clock >= shop_mute_until then
                 local mh_buy = CUR_MH or get_model_hex(veh)
                 if mh_buy ~= nil then
                     local owned_buy = SHOP_COMMITTED[vk] or {}
@@ -4387,7 +5948,7 @@ vise.on_tick(function(dt: number)
                             cand_t = lt
                         end
                     end
-                    if cand_u ~= nil and buy_pressed then
+                    if cand_u ~= nil then
                         local enter = true
                             local label = string.format("%s Tier %d", cand_u.label, cand_t)
                             if charge(cand_u.id, label, cand_t) then
@@ -4428,26 +5989,60 @@ vise.on_tick(function(dt: number)
                     end
                 end
             end
-            -- While in a car, watch its Driftify shop slots (bought / changed /
-            -- removed in the in-game mod shop) and apply the matching tiers.
-            shop_elapsed += dt
-            if shop_elapsed >= SHOP_POLL_SECONDS then
-                shop_elapsed = 0.0
-                if clock >= shop_mute_until then
-                    local mh_now = CUR_MH or get_model_hex(veh)
-                    if mh_now ~= nil then
-                        local owned = SHOP_COMMITTED[vk]
-                        if owned == nil then
-                            owned = shop_tiers_of(veh)
-                            SHOP_COMMITTED[vk] = owned
+            -- In-game mod shop watcher: staggered slot scan, one native slot
+            -- read per 0.08 s, then evaluate the finished 6-slot snapshot.
+            if clock >= shop_mute_until then
+                local scan = CFG.shop_scan
+                if scan.vk ~= vk then
+                    scan.vk = vk
+                    scan.idx = 1
+                    scan.at = clock
+                    table.clear(scan.live)
+                end
+                if clock >= scan.at then
+                    scan.at = clock + 0.05
+                    local su = UPGRADES[scan.idx]
+                    if su ~= nil then
+                        local item = get_slot_item(veh, SHOP_SLOT[su.id])
+                        local tier = 0
+                        if item ~= nil and item ~= 0 then
+                            for ti = 1, MAX_TIER do
+                                if item == SHOP_ITEM[su.id][ti] or item == SHOP_ITEM_LEGACY[su.id][ti] then
+                                    tier = ti
+                                    break
+                                end
+                            end
                         end
-                        local live = shop_tiers_of(veh)
-                        local w = wallet_balance()
-                        if w >= 0 and SHOP_WALLET_LAST >= 0 and w < SHOP_WALLET_LAST then
-                            SHOP_WALLET_DROP_UNTIL = clock + 4.0
+                        scan.live[su.id] = if tier > 0 then tier else nil
+                        scan.idx += 1
+                    else
+                        local live = scan.live
+                        scan.idx = 1
+                        local mh_now = CUR_MH or get_model_hex(veh)
+                        if mh_now ~= nil then
+                            local owned = SHOP_COMMITTED[vk]
+                            if owned == nil then
+                                owned = shop_tiers_of(veh)
+                                SHOP_COMMITTED[vk] = owned
+                            end
+                            local changed = not same_tiers(live, owned)
+                        local w = -1
+                        local just_dropped = false
+                        if changed then
+                            -- VISE::_ADD_CASH is a slow native (~40 ms): only read
+                            -- the wallet while the shop slot state is changing
+                            -- (preview / purchase), never while driving normally.
+                            w = wallet_balance()
+                            if w >= 0 and SHOP_WALLET_LAST >= 0 and w < SHOP_WALLET_LAST then
+                                SHOP_WALLET_DROP_UNTIL = clock + 4.0
+                                just_dropped = true
+                            end
                         end
-                        if not same_tiers(live, owned) then
-                            local bought = clock <= SHOP_WALLET_DROP_UNTIL
+                        if changed then
+                            -- On the poll that first sees the wallet drop, defer the
+                            -- commit to the next full scan: the staggered scanner
+                            -- may still hold some slots from before the purchase.
+                            local bought = clock <= SHOP_WALLET_DROP_UNTIL and not just_dropped
                             if not bought and w < 0 then
                                 -- No wallet reading available: only commit a shop
                                 -- state that survived several polls (a preview is
@@ -4460,7 +6055,7 @@ vise.on_tick(function(dt: number)
                             if bought then
                                 vise.log(string.format("[driftify] SHOP committed model=%s wallet %s -> %s",
                                     mh_now, tostring(SHOP_WALLET_LAST), tostring(w)))
-                                SHOP_COMMITTED[vk] = live
+                                SHOP_COMMITTED[vk] = copy_tiers(live)
                                 local mk2 = menu_key(veh, mh_now)
                                 local menu2 = TIERS[mk2]
                                 if menu2 == nil then
@@ -4479,6 +6074,7 @@ vise.on_tick(function(dt: number)
                             end
                         else
                             SHOP_PENDING_STABLE = 0
+                            SHOP_WALLET_DROP_UNTIL = 0.0
                         end
                         if w >= 0 then
                             SHOP_WALLET_LAST = w
@@ -4504,6 +6100,8 @@ vise.on_tick(function(dt: number)
                                 set_status("Shop removed: stock")
                             end
                         end
+                        end
+                        table.clear(live)
                     end
                 end
             end
@@ -4520,55 +6118,44 @@ vise.on_tick(function(dt: number)
         -- (the F5 page blocks input).
         if not is_open then
             if CFG.cur_mkey ~= nil then
+                DBG.td0 = CFG.now_ms()
                 DRIVE.update(veh, vk, CFG.cur_mkey)
+                DBG.td1 = CFG.now_ms()
             end
+            DBG.tas0 = CFG.now_ms()
             CFG.assist.apply(veh, dt)
+            DBG.tas = (CFG.now_ms() or 0.0) - (DBG.tas0 or 0.0)
         else
             CFG.assist.release()
         end
 
-        -- Final-drive watcher (Take-Off + Top Speed): the stored gearbox
-        -- ratio must stay (stock x Take-Off) / (game max-speed factor).
-        -- The game re-derives the raw ratio at gearbox re-init, which would
-        -- undo both the Take-Off shorter drive and the Top Speed gearing.
-        FD.watch += dt
-        if FD.watch >= 0.05 then
-            FD.watch = 0.0
-            local base_fd = FD.target[vk]
-            if base_fd ~= nil and base_fd > 0 then
-                local cur = get_handling(veh, "fFinalDriveRatio")
-                local mfac = get_handling(veh, "fMaxSpeedScale")
-                if cur ~= nil and mfac ~= nil and mfac > 0.05 then
-                    local want = math.clamp(base_fd / mfac, 0.1, 20.0)
-                    if math.abs(cur - want) > 0.01 then
-                        if set_handling(veh, "fFinalDriveRatio", want) then
-                            vise.log(string.format("[driftify] FINAL DRIVE re-applied: %.3f -> %.3f (base %.3f / max-speed x%.2f)",
-                                cur, want, base_fd, mfac))
-                        end
-                    end
-                end
-            end
-        end
+        -- Final-drive invariant watcher (Take-Off + Top Speed): the stored
+        -- gearbox ratio must stay (stock x Take-Off) / (game max-speed factor).
+        -- The plugin now enforces this itself inside the cheap 'gear' RPC path
+        -- (armed via CFG.fd_arm), so there is no per-tick memory RPC here.
 
         -- Drift Club: sample the car at 20 Hz. There is no real speed limit:
         -- slow slides count. Points come from the distance slid x multiplier,
         -- and the multiplier grows +0.5x every 15 m of one continuous slide.
+        -- Speed comes from the velocity vector itself (GET_ENTITY_SPEED is not
+        -- needed), and the forward-vector call is only made once moving.
         RUN.sample += dt
         if RUN.sample >= DRIFT_SAMPLE_DT then
+            DBG.ts0 = CFG.now_ms()
             local step = RUN.sample
             RUN.sample = 0.0
             local drifting = false
             local in_slip = false
             local a_ok = false
             local a_signed, a_abs, a_speed = 0.0, 0.0, 0.0
-            local ok_s, spd = pcall(vise.native.call, "ENTITY::GET_ENTITY_SPEED", "h->f32", veh)
-            if ok_s and type(spd) == "number" and spd >= DRIFT_MIN_SPEED then
-                local ok_f, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
-                local ok_v, vx, vy = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
-                if ok_f and ok_v and type(fx) == "number" and type(fy) == "number" and type(vx) == "number" and type(vy) == "number" then
-                    local hspd = math.sqrt(vx * vx + vy * vy)
-                    local flen = math.sqrt(fx * fx + fy * fy)
-                    if hspd >= DRIFT_MIN_SPEED and flen > 0.01 then
+            local ok_v, vx, vy = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
+            if ok_v and type(vx) == "number" and type(vy) == "number" then
+                local hspd = math.sqrt(vx * vx + vy * vy)
+                if hspd >= DRIFT_MIN_SPEED then
+                    local ok_f, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
+                    if ok_f and type(fx) == "number" and type(fy) == "number" then
+                        local flen = math.sqrt(fx * fx + fy * fy)
+                        if flen > 0.01 then
                         local dot = fx * vx + fy * vy
                         local cosang = dot / (flen * hspd)
                         if cosang > 1.0 then
@@ -4611,6 +6198,7 @@ vise.on_tick(function(dt: number)
                         end
                     end
                 end
+                end
             end
             CFG.assist.sample(a_ok, a_signed, a_abs, a_speed, step)
             if not in_slip then
@@ -4625,6 +6213,7 @@ vise.on_tick(function(dt: number)
                     bank_combo()
                 end
             end
+            DBG.ts1 = CFG.now_ms()
         end
     else
         CFG.assist.reset()
@@ -4646,12 +6235,12 @@ vise.on_tick(function(dt: number)
     end
 
     -- Speedometer HUD: update at 5 Hz (native calls are expensive), reuse the
-    -- drivetrain controller cache when active, skip while the F5 page is open
-    -- (ui_kit hides HUD panels there anyway). Hidden on foot.
+    -- drivetrain controller cache when active, skip while the F5 menu is open
+    -- (the D2D card hides then). Hidden on foot.
     if veh == nil then
-        if HUD.speed_shown and speed_panel ~= nil then
-            speed_panel:hide()
+        if HUD.speed_shown then
             HUD.speed_shown = false
+            HUD.dirty = true
         end
     elseif not is_open and clock >= HUD.speed_next then
         HUD.speed_next = clock + 0.2
@@ -4659,10 +6248,13 @@ vise.on_tick(function(dt: number)
     end
 
     -- Drift HUD: live combo while sliding, then the banked / rank-up summary.
-    -- Pure ui_kit sprites (ui_kit hides it while the F5 page is open); no game
-    -- HUD message or toast is posted, so player input is never blocked.
-    if drift_panel ~= nil then
-        if veh ~= nil and RUN.drifting and RUN.combo_dist >= DRIFT_MIN_BANK_M then
+    -- Drawn as a Direct2D card by driftify-core.asi; no game HUD message or
+    -- toast is posted, so player input is never blocked.
+    if veh ~= nil and RUN.drifting and RUN.combo_dist >= DRIFT_MIN_BANK_M then
+        -- Refresh the live card at 10 Hz and only when its text changed:
+        -- rebuilding strings every frame caused GC churn.
+        if clock >= HUD.drift_next then
+            HUD.drift_next = clock + 0.1
             local m = RUN.combo_mult
             local mult_line
             if m >= DRIFT_MULT_MAX then
@@ -4672,28 +6264,29 @@ vise.on_tick(function(dt: number)
                 mult_line = string.format("Next dist x%.1f at %.0f m",
                     math.min(m + DRIFT_MULT_INC, DRIFT_MULT_MAX), next_at)
             end
-            drift_panel:set({
-                title = "DRIFT COMBO",
-                value = string.format("+%d PTS", math.floor(RUN.combo)),
-                lines = {
-                    string.format("Slip %.0f deg  |  Angle x%.2f", RUN.cur_slip, RUN.angle_mult),
-                    string.format("%.0f m slid  |  %.1f s  |  Dist x%.1f", RUN.combo_dist, RUN.combo_time, m),
-                    mult_line,
-                },
-                accent = true,
-            })
-            drift_panel:show()
-        elseif veh ~= nil and clock < HUD.banner_until then
-            drift_panel:set({
-                title = HUD.banner_title,
-                value = HUD.banner_value,
-                lines = HUD.banner_lines,
-                accent = true,
-            })
-            drift_panel:show()
-        else
-            drift_panel:hide()
+            local value = string.format("+%d PTS", math.floor(RUN.combo))
+            local l1 = string.format("Slip %.0f deg  |  Angle x%.2f", RUN.cur_slip, RUN.angle_mult)
+            local l2 = string.format("%.0f m slid  |  %.1f s  |  Dist x%.1f", RUN.combo_dist, RUN.combo_time, m)
+            if HUD.drift_visible ~= true or HUD.drift_title ~= "DRIFT COMBO" or HUD.drift_value ~= value
+                or HUD.drift_l1 ~= l1 or HUD.drift_l2 ~= l2 or HUD.drift_l3 ~= mult_line then
+                HUD.drift_visible = true
+                HUD.drift_title, HUD.drift_value = "DRIFT COMBO", value
+                HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 = l1, l2, mult_line
+                HUD.dirty = true
+            end
         end
+    elseif veh ~= nil and clock < HUD.banner_until then
+        local bl = HUD.banner_lines
+        if HUD.drift_visible ~= true or HUD.drift_title ~= HUD.banner_title or HUD.drift_value ~= HUD.banner_value
+            or HUD.drift_l1 ~= (bl[1] or "") or HUD.drift_l2 ~= (bl[2] or "") or HUD.drift_l3 ~= (bl[3] or "") then
+            HUD.drift_visible = true
+            HUD.drift_title, HUD.drift_value = HUD.banner_title, HUD.banner_value
+            HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 = bl[1] or "", bl[2] or "", bl[3] or ""
+            HUD.dirty = true
+        end
+    elseif HUD.drift_visible then
+        HUD.drift_visible = false
+        HUD.dirty = true
     end
 
     -- Debug: scan (1 native call per tick) -----------------------------------
@@ -4828,5 +6421,75 @@ vise.on_tick(function(dt: number)
             vise.log(string.format("[driftify] REMOVE 0x%08X ok=%s", DRIFT_ITEM, tostring(ok)))
             set_status(if ok then "Drift Setup removed" else "Remove failed")
         end
+    end
+
+    -- Push the Direct2D driving HUD (drift meter + speedometer) to the plugin;
+    -- a no-op unless a card's text or visibility changed this tick.
+    DBG.th0 = CFG.now_ms()
+    HUD.sync()
+    DBG.th1 = CFG.now_ms()
+
+    -- Slow-tick diagnostic: when one tick takes >= 20 ms, log which section
+    -- ate the time (at most once per 2 s) so the remaining hitch source is
+    -- visible in vise.log instead of guessing.
+    if DBG.t0 ~= nil and DBG.th1 ~= nil and clock >= (DBG.slow_next or 0.0) then
+        local total = DBG.th1 - DBG.t0
+        if total >= 20.0 then
+            DBG.slow_next = clock + 2.0
+            local dd = (DBG.td1 or 0.0) - (DBG.td0 or 0.0)
+            local ds = (DBG.ts1 or 0.0) - (DBG.ts0 or 0.0)
+            local dh = (DBG.th1 or 0.0) - (DBG.th0 or 0.0)
+            -- Expanded breakdown: sample includes its bank; ui = UI.tick
+            -- (poll = d2d_poll + update, sync = d2d_sync model build + emit),
+            -- combo = menu key read, block = block_game_controls, menusync =
+            -- menu-open periodic club / wallet / stats refresh, assist =
+            -- CFG.assist.apply, other = the remainder (vehicle lookup, shop
+            -- watcher, drift HUD text, etc.).
+            vise.log(string.format(
+                "[driftify] SLOW tick=%.1fms drive=%.1f sample=%.1f(bank=%.1f save=%.1f) hud=%.1f ui=%.1f(poll=%.1f sync=%.1f) combo=%.1f open=%.1f block=%.1f menusync=%.1f assist=%.1f other=%.1f menu=%s",
+                total, dd, ds, DBG.tbk_sum or 0.0, DBG.tbk_save or 0.0, dh,
+                (DBG.tui1 or 0.0) - (DBG.tui0 or 0.0), UI._ms_poll or 0.0, UI._ms_sync or 0.0,
+                DBG.tcmb, DBG.topn or 0.0, DBG.tblk, DBG.tmn, DBG.tas,
+                total - dd - ds - dh - ((DBG.tui1 or 0.0) - (DBG.tui0 or 0.0)) - DBG.tcmb - (DBG.topn or 0.0) - DBG.tblk - DBG.tmn - DBG.tas,
+                if is_open then "open" else "closed"))
+        end
+    end
+
+    -- Menu diagnostics (not rate-limited: each slow occurrence logs once):
+    -- OPENCOST splits the menu key press -> UI.toggle_open -> UI.focus path
+    -- (settle = input latch poll, onopen = page.on_open, emit = model build +
+    -- serialization + plugin parse); the page.on_open parts and the
+    -- refresh_stats calls are named individually. MENUSYNCCOST splits the
+    -- while-open periodic refresh (p_club / p_trans every 0.5 s, p_stats every
+    -- 1.5 s).
+    if DBG.tcmb_hit == true and (DBG.topn or 0.0) >= 15.0 then
+        local pf = DBG.prof
+        vise.log(string.format(
+            "[driftify] OPENCOST total=%.1fms combo=%.1f focus=%.1f(settle=%.1f onopen=%.1f emit=%.1f) | wallet=%.1f syncui=%.1f club=%.1f prices=%.1f trans=%.1f stats=%.1f | stats: model=%.1f cls=%.1f eng=%.1f body=%.1f emax=%.1f kit=%.1f slot=%.1f many=%.1f",
+            (DBG.tcmb or 0.0) + (DBG.topn or 0.0), DBG.tcmb or 0.0, DBG.topn or 0.0,
+            UI._ms_settle or 0.0, UI._ms_onopen or 0.0, UI._ms_emit or 0.0,
+            pf.wallet, pf.syncui, pf.club, pf.prices, pf.trans, pf.stats,
+            pf.rs_model or 0.0, pf.rs_class or 0.0, pf.rs_eng or 0.0, pf.rs_body or 0.0,
+            pf.rs_emax or 0.0, pf.rs_kit or 0.0, pf.rs_slot or 0.0, pf.rs_many or 0.0))
+    end
+    if (DBG.tmn or 0.0) >= 15.0 then
+        local pf = DBG.prof
+        vise.log(string.format(
+            "[driftify] MENUSYNCCOST total=%.1fms p_club=%.1f p_trans=%.1f p_stats=%.1f | stats: model=%.1f cls=%.1f eng=%.1f body=%.1f emax=%.1f kit=%.1f slot=%.1f many=%.1f",
+            DBG.tmn, DBG.p_club, DBG.p_trans, DBG.p_stats,
+            pf.rs_model or 0.0, pf.rs_class or 0.0, pf.rs_eng or 0.0, pf.rs_body or 0.0,
+            pf.rs_emax or 0.0, pf.rs_kit or 0.0, pf.rs_slot or 0.0, pf.rs_many or 0.0))
+    end
+
+    -- Whole-frame gap probe (at most once per 2 s): dt is the game frame time
+    -- handed to the tick. If dt is large while the Lua section time is small,
+    -- the stall is outside the script (game side / frame generation / OS).
+    if dt >= 0.05 and clock >= (DBG.gap_next or 0.0) then
+        DBG.gap_next = clock + 2.0
+        vise.log(string.format("[driftify] GAP dt=%.0fms lua=%.1fms driving=%s drifting=%s menu=%s",
+            dt * 1000.0,
+            if DBG.t0 ~= nil and DBG.th1 ~= nil then DBG.th1 - DBG.t0 else 0.0,
+            tostring(CUR_VKEY ~= nil), tostring(RUN.drifting),
+            if is_open then "open" else "closed"))
     end
 end)

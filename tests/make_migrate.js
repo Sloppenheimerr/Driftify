@@ -36,7 +36,7 @@ check(storage["driftify_stock_v1"].cars["0xFR36"].fSteeringLock == 40.0, "seeded
 check(math.abs(world.fields[joaat("fCheatPowerIncrease")] - 1.0) < 1e-4, "old model-keyed tiers are NOT applied (power 1.0): " .. tostring(world.fields[joaat("fCheatPowerIncrease")]))
 check(world.slot_item == 0, "old model-keyed drift kit is NOT applied (no item fitted)")
 check(world.reduce_grip == false, "old model-keyed reduce grip NOT applied")
-check(drift:get("car_name").text == "FR36  0/18", "car row 0/18: " .. tostring(drift:get("car_name").text))
+check(drift:get("car_name").text == "FR36  0/24", "car row 0/24: " .. tostring(drift:get("car_name").text))
 check(handling:get("engine_power").badge == "T0/3 $2,000", "engine badge T0: " .. tostring(handling:get("engine_power").badge))
 check(TIERS["0xLEGACY|OLD111"] ~= nil and TIERS["0xLEGACY|OLD111"].tire_grip == nil, "legacy tire_grip tier removed on load")
 check(TIERS["0xLEGACY|OLD111"].low_traction == 2 and TIERS["0xLEGACY|OLD111"].high_traction == 2, "legacy tire_grip=2 migrates to low_traction=2 + high_traction=2")

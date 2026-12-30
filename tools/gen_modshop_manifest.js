@@ -29,16 +29,20 @@ function joaat(text) {
 const UPGRADES = [
   { id: 'drift_kit',    label: 'Drift Setup Kit',       base: 2500,
     desc: 'Fits the real Drift Setup mod item; higher tiers add reduce-grip and an engine tune.' },
-  { id: 'low_traction', label: 'Low-Speed Traction', base: 1500,
-    desc: 'Launch grip: low-speed wheelspin x0.50 / 0.20 / 0.00 (fLowSpeedTractionLossMult).' },
-  { id: 'high_traction', label: 'High-Speed Traction', base: 1500,
-    desc: 'High-speed grip: tyre friction and grip caps x1.40 / 1.56 / 1.75.' },
+  { id: 'low_traction', label: 'Low-Speed Traction (WIP)', base: 1500,
+    desc: 'Not working properly (WIP). Launch grip: low-speed wheelspin x0.50 / 0.20 / 0.00 (fLowSpeedTractionLossMult).' },
+  { id: 'high_traction', label: 'High-Speed Traction (WIP)', base: 1500,
+    desc: 'Not working properly (WIP). High-speed grip: tyre friction and grip caps x1.40 / 1.56 / 1.75.' },
   { id: 'engine_power', label: 'Engine Power',          base: 2000,
     desc: 'Engine power multiplier 1.4x / 1.9x / 2.5x (fCheatPowerIncrease, absolute).' },
   { id: 'final_drive',  label: 'Take-Off Acceleration', base: 2000,
-    desc: 'Shorter final drive ratio x1.15 / 1.30 / 1.50: more wheel torque for a faster launch, lower top end.' },
+    desc: 'Shorter final drive x1.15 / 1.30 / 1.50 with matching max flat speed: harder pull, same top speed.' },
   { id: 'top_speed',    label: 'Top Speed',             base: 1500,
     desc: 'Top speed % 8 / 16 / 25 plus max flat speed x1.08 / 1.18 / 1.30 of stock.' },
+  { id: 'brake_force',  label: 'Brake Force',           base: 2000,
+    desc: 'Brake force x1.15 / 1.30 / 1.50: shorter stopping distance.' },
+  { id: 'chassis',      label: 'Reinforced Chassis',    base: 1500,
+    desc: 'Crash deformation x0.75 / 0.50 / 0.25: less body damage in impacts.' },
 ];
 const TIER_NAMES = ['I', 'II', 'III'];
 const TIER_MULT = [1, 2.5, 5];

@@ -31,6 +31,8 @@
 
 #include <vise.h>
 
+#include "driftify_overlay.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -48,7 +50,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.0.1";
+constexpr const char* kPluginVersion = "0.2.0";
 constexpr uintptr_t kMinValidPtr = 0x10000u;
 constexpr uint32_t kMaxComponentsPerEntity = 256u;
 constexpr uint64_t kMaxComponentStride = 0x100000u;
@@ -120,6 +122,8 @@ constexpr std::size_t kBrakeRawReadMaxOffset = 0x210u;
 constexpr std::size_t kGearboxTransmissionOffset = 0x10u;
 constexpr std::size_t kTransmissionCarOffset = 0x00u;
 constexpr std::size_t kTransmissionFinalDriveOffset = 0x78u;
+// C10+0x8C (top-speed / max-speed factor) relative to transmission (C10+0x10).
+constexpr std::size_t kTransmissionMaxSpeedScaleOffset = 0x7Cu;
 constexpr std::size_t kTransmissionGearRatioTableOffset = 0x28u;
 constexpr std::size_t kTransmissionCurrentGearOffset = 0xC4u;
 constexpr std::size_t kTransmissionGearCountOffset = 0xD4u;
@@ -201,6 +205,8 @@ struct ResolvedTarget {
 struct State {
     const vise_host_api_v1* host = nullptr;
     vise_handle_t rpc_sub{};
+    vise_handle_t ui_sub{};
+    vise_handle_t hud_sub{};
     std::atomic<bool> faulted{false};
 
     std::mutex bind_mu;
@@ -221,6 +227,7 @@ struct State {
 
     std::mutex mu;
     std::unordered_map<uintptr_t, uintptr_t> clones;
+    std::unordered_map<uintptr_t, float> fd_watch; // per-vehicle desired physical final drive
     uint32_t clones_made = 0;
 
     bool logged_no_bind = false;
@@ -230,6 +237,8 @@ State g_state;
 
 constexpr char kEventRequest[] = "driftify:rpc";
 constexpr char kEventResponse[] = "driftify:rpc_res";
+constexpr char kEventUi[] = "driftify:ui";
+constexpr char kEventHud[] = "driftify:hud";
 
 vise_str_view_t view_of(const char* text) noexcept
 {
@@ -569,6 +578,37 @@ uintptr_t resolve_transmission(uintptr_t veh_ptr) noexcept
     if (!read_val(tx + kTransmissionCarOffset, car) || car != veh_ptr)
         return 0u;
     return tx;
+}
+
+// Final-drive invariant watcher (Take-Off + Top Speed): the stored physical
+// final drive must always equal desired_base / max_speed_factor. Runs inside
+// the cheap 'gear' RPC (called from Lua at 5-20 Hz) so it needs no extra RPC.
+void enforce_final_drive_watch(uintptr_t veh_ptr, uintptr_t tx) noexcept
+{
+    if (tx == 0u)
+        return;
+    const auto it = g_state.fd_watch.find(veh_ptr);
+    if (it == g_state.fd_watch.end())
+        return;
+    const float base = it->second;
+    if (!(base > 0.0f))
+        return;
+    float fd = 0.0f;
+    float mfac = 0.0f;
+    if (!read_val(tx + kTransmissionFinalDriveOffset, fd) || !std::isfinite(fd))
+        return;
+    if (!read_val(tx + kTransmissionMaxSpeedScaleOffset, mfac) || !std::isfinite(mfac) ||
+        mfac <= 0.05f)
+        return;
+    const float want = std::clamp(base / mfac, 0.1f, 20.0f);
+    if (std::fabs(fd - want) > 0.01f && write_val(tx + kTransmissionFinalDriveOffset, want)) {
+        char line[160]{};
+        std::snprintf(line, sizeof(line),
+                      "[driftify-core] FINAL DRIVE re-applied: %.3f -> %.3f (base %.3f / max-speed x%.2f)",
+                      static_cast<double>(fd), static_cast<double>(want), static_cast<double>(base),
+                      static_cast<double>(mfac));
+        log_line(VISE_LOG_INFO, line);
+    }
 }
 
 const FieldDesc* find_field(uint32_t hash) noexcept
@@ -946,6 +986,56 @@ bool json_string(const std::string& body, const char* key, std::string& out)
     return true;
 }
 
+// Comma-separated lists used by the batched get_many / set_many RPCs
+// (hashes as decimal u32, values as decimal floats).
+bool parse_u32_list(const std::string& text, std::vector<uint32_t>& out, std::size_t max_items)
+{
+    out.clear();
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t comma = text.find(',', pos);
+        const std::size_t end = comma == std::string::npos ? text.size() : comma;
+        if (end > pos) {
+            if (out.size() >= max_items)
+                return false;
+            const std::string item = text.substr(pos, end - pos);
+            char* ep = nullptr;
+            const unsigned long value = std::strtoul(item.c_str(), &ep, 10);
+            if (ep == item.c_str() || *ep != '\0' || value > 0xFFFFFFFFul)
+                return false;
+            out.push_back(static_cast<uint32_t>(value));
+        }
+        if (comma == std::string::npos)
+            break;
+        pos = comma + 1u;
+    }
+    return !out.empty();
+}
+
+bool parse_f32_list(const std::string& text, std::vector<float>& out, std::size_t expected)
+{
+    out.clear();
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t comma = text.find(',', pos);
+        const std::size_t end = comma == std::string::npos ? text.size() : comma;
+        if (end > pos) {
+            if (out.size() >= expected)
+                return false;
+            const std::string item = text.substr(pos, end - pos);
+            char* ep = nullptr;
+            const double value = std::strtod(item.c_str(), &ep);
+            if (ep == item.c_str() || *ep != '\0' || !std::isfinite(value))
+                return false;
+            out.push_back(static_cast<float>(value));
+        }
+        if (comma == std::string::npos)
+            break;
+        pos = comma + 1u;
+    }
+    return out.size() == expected;
+}
+
 int hex_nibble(char c) noexcept
 {
     if (c >= '0' && c <= '9')
@@ -1103,7 +1193,7 @@ void handle_rpc(std::string_view payload_view) noexcept
             respond_id_ok(id, false);
             return;
         }
-        char out[384]{};
+        char out[1024]{};
 
         if (op == "ping") {
             const int n = std::snprintf(out, sizeof(out),
@@ -1141,6 +1231,20 @@ void handle_rpc(std::string_view payload_view) noexcept
         const uintptr_t veh_ptr = resolve_vehicle_ptr(lo, hi);
         if (veh_ptr == 0u) {
             respond_id_ok(id, false);
+            return;
+        }
+
+        if (op == "fd_set") {
+            double v = 0.0;
+            if (!json_number(body, "v", v) || !std::isfinite(v) || v < 0.0 || v > 100.0) {
+                respond_id_ok(id, false);
+                return;
+            }
+            if (v > 0.0)
+                g_state.fd_watch[veh_ptr] = static_cast<float>(v);
+            else
+                g_state.fd_watch.erase(veh_ptr);
+            respond_id_ok(id, true);
             return;
         }
 
@@ -1253,12 +1357,115 @@ void handle_rpc(std::string_view payload_view) noexcept
             return;
         }
 
+        if (op == "get_many") {
+            std::string fs;
+            if (!json_string(body, "fs", fs)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            std::vector<uint32_t> hashes;
+            if (!parse_u32_list(fs, hashes, 32u)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            int used = std::snprintf(out, sizeof(out), "{\"id\":%llu,\"ok\":1,\"vs\":[",
+                                     static_cast<unsigned long long>(id));
+            if (used <= 0) {
+                respond_id_ok(id, false);
+                return;
+            }
+            for (std::size_t i = 0; i < hashes.size(); ++i) {
+                double value = -1.0e30;
+                const FieldDesc* const field = find_field(hashes[i]);
+                ResolvedTarget target{};
+                if (field && resolve_field_target(veh_ptr, *field, target, false)) {
+                    float v = 0.0f, raw = 0.0f, aux_f32 = 0.0f;
+                    uint8_t aux = 0u;
+                    bool has_aux = false;
+                    if (read_resolved_field(*field, target, v, raw, aux_f32, aux, has_aux) &&
+                        std::isfinite(v)) {
+                        value = static_cast<double>(v);
+                    }
+                }
+                const int n = std::snprintf(out + used, sizeof(out) - static_cast<std::size_t>(used),
+                                            "%s%.7g", i ? "," : "", value);
+                if (n <= 0 || static_cast<std::size_t>(used + n) >= sizeof(out)) {
+                    respond_id_ok(id, false);
+                    return;
+                }
+                used += n;
+            }
+            const int tail = std::snprintf(out + used, sizeof(out) - static_cast<std::size_t>(used), "]}");
+            if (tail <= 0 || static_cast<std::size_t>(used + tail) >= sizeof(out)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            send_response(out, static_cast<std::size_t>(used + tail));
+            return;
+        }
+
+        if (op == "set_many") {
+            std::string fs;
+            std::string vs_text;
+            if (!json_string(body, "fs", fs) || !json_string(body, "vs", vs_text)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            std::vector<uint32_t> hashes;
+            std::vector<float> values;
+            if (!parse_u32_list(fs, hashes, 32u) || !parse_f32_list(vs_text, values, hashes.size())) {
+                respond_id_ok(id, false);
+                return;
+            }
+            int used = std::snprintf(out, sizeof(out), "{\"id\":%llu,\"ok\":1,\"vs\":[",
+                                     static_cast<unsigned long long>(id));
+            if (used <= 0) {
+                respond_id_ok(id, false);
+                return;
+            }
+            for (std::size_t i = 0; i < hashes.size(); ++i) {
+                double res_val = -1.0e30;
+                const FieldDesc* const field = find_field(hashes[i]);
+                if (field && field->hash_ci != kFieldGravity) {
+                    const float want = values[i];
+                    if (std::isfinite(want) && want >= field->min_value && want <= field->max_value) {
+                        ResolvedTarget target{};
+                        if (resolve_field_target(veh_ptr, *field, target, true) &&
+                            write_resolved_field(*field, target, want)) {
+                            float v = 0.0f, raw = 0.0f, aux_f32 = 0.0f;
+                            uint8_t aux = 0u;
+                            bool has_aux = false;
+                            if (read_resolved_field(*field, target, v, raw, aux_f32, aux, has_aux) &&
+                                std::isfinite(v)) {
+                                res_val = static_cast<double>(v);
+                            }
+                        }
+                    }
+                }
+                const int n = std::snprintf(out + used, sizeof(out) - static_cast<std::size_t>(used),
+                                            "%s%.7g", i ? "," : "", res_val);
+                if (n <= 0 || static_cast<std::size_t>(used + n) >= sizeof(out)) {
+                    respond_id_ok(id, false);
+                    return;
+                }
+                used += n;
+            }
+            const int tail = std::snprintf(out + used, sizeof(out) - static_cast<std::size_t>(used), "]}");
+            if (tail <= 0 || static_cast<std::size_t>(used + tail) >= sizeof(out)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            send_response(out, static_cast<std::size_t>(used + tail));
+            return;
+        }
+
         if (op == "gear") {
             const uintptr_t tx = resolve_transmission(veh_ptr);
             if (tx == 0u) {
                 respond_id_ok(id, false);
                 return;
             }
+            enforce_final_drive_watch(veh_ptr, tx);
             int32_t gear = -1;
             int32_t count = 0;
             if (!read_val(tx + kTransmissionCurrentGearOffset, gear) ||
@@ -1317,6 +1524,33 @@ void VISE_CALL on_rpc_event(void* /*user*/, vise_str_view_t name, vise_str_view_
     handle_rpc(std::string_view(payload.data ? payload.data : "", payload.len));
 }
 
+// "driftify:ui": serialized menu view-model from driftify.luau. Fire-and-forget:
+// the overlay thread renders it with Direct2D; no response event is emitted.
+void VISE_CALL on_ui_event(void* /*user*/, vise_str_view_t name, vise_str_view_t payload) noexcept
+{
+    if (name.data == nullptr || name.len != sizeof(kEventUi) - 1u ||
+        std::memcmp(name.data, kEventUi, sizeof(kEventUi) - 1u) != 0) {
+        return;
+    }
+    driftify::overlay::Overlay::Instance().SetModelJson(payload.data ? payload.data : "", payload.len);
+}
+
+// "driftify:hud": serialized driving-HUD view-model (drift meter + speedometer).
+void VISE_CALL on_hud_event(void* /*user*/, vise_str_view_t name, vise_str_view_t payload) noexcept
+{
+    if (name.data == nullptr || name.len != sizeof(kEventHud) - 1u ||
+        std::memcmp(name.data, kEventHud, sizeof(kEventHud) - 1u) != 0) {
+        return;
+    }
+    driftify::overlay::HudOverlay::Instance().SetHudJson(payload.data ? payload.data : "", payload.len);
+}
+
+void overlay_log_callback(const char* text) noexcept
+{
+    if (text)
+        log_line(VISE_LOG_INFO, text);
+}
+
 } // namespace
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
@@ -1333,6 +1567,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
 
     g_state.host = host;
     g_state.faulted.store(false, std::memory_order_release);
+    driftify::overlay::g_log_cb = &overlay_log_callback;
 
     info->size = sizeof(*info);
     info->abi_major = VISE_ABI_MAJOR;
@@ -1348,6 +1583,28 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
                   view_of("driftify-core: could not subscribe to rpc events"));
         g_state.host = nullptr;
         return VISE_ERR_UNAVAILABLE;
+    }
+    const vise_str_view_t ui_event_name{kEventUi, sizeof(kEventUi) - 1u};
+    if (host->subscribe_event(host->ctx, ui_event_name, &on_ui_event, nullptr,
+                              &g_state.ui_sub) != VISE_OK) {
+        host->log(host->ctx, VISE_LOG_WARN,
+                  view_of("driftify-core: could not subscribe to ui events (Direct2D menu disabled)"));
+        g_state.ui_sub = {};
+    } else {
+        driftify::overlay::Overlay::Instance().Start();
+        host->log(host->ctx, VISE_LOG_INFO,
+                  view_of("driftify-core: Direct2D side-menu overlay started"));
+    }
+    const vise_str_view_t hud_event_name{kEventHud, sizeof(kEventHud) - 1u};
+    if (host->subscribe_event(host->ctx, hud_event_name, &on_hud_event, nullptr,
+                              &g_state.hud_sub) != VISE_OK) {
+        host->log(host->ctx, VISE_LOG_WARN,
+                  view_of("driftify-core: could not subscribe to hud events (Direct2D HUD disabled)"));
+        g_state.hud_sub = {};
+    } else {
+        driftify::overlay::HudOverlay::Instance().Start();
+        host->log(host->ctx, VISE_LOG_INFO,
+                  view_of("driftify-core: Direct2D driving HUD started"));
     }
 
     if (!bind_image()) {
@@ -1365,7 +1622,15 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
         return;
     if (host->unsubscribe_event && g_state.rpc_sub.id != 0u)
         (void)host->unsubscribe_event(host->ctx, g_state.rpc_sub);
+    if (host->unsubscribe_event && g_state.ui_sub.id != 0u)
+        (void)host->unsubscribe_event(host->ctx, g_state.ui_sub);
+    if (host->unsubscribe_event && g_state.hud_sub.id != 0u)
+        (void)host->unsubscribe_event(host->ctx, g_state.hud_sub);
     g_state.rpc_sub = {};
+    g_state.ui_sub = {};
+    g_state.hud_sub = {};
+    driftify::overlay::Overlay::Instance().Stop();
+    driftify::overlay::HudOverlay::Instance().Stop();
     host->log(host->ctx, VISE_LOG_INFO, view_of("driftify-core shutdown"));
     g_state.host = nullptr;
 }

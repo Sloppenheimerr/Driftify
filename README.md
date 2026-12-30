@@ -1,9 +1,9 @@
 # Driftify — source
-ACCIDENTLY UPLOADED A BUGGY MESS DOWNLOAD FROM GTA6MODS.
+
 Discord: PimpinOverSimpin
 
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
-(Vodka Continued). Version **0.0.1**.
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.2.0**.
 
 Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small
 native helper plugin (`driftify-core.asi`). It does **not** patch
@@ -17,9 +17,11 @@ script's synchronous `driftify:rpc` host events.
 | Path | What it is |
 |---|---|
 | `mod\packages\driftify\` | The shipped mod package (copy into `%LOCALAPPDATA%\vodka-continued\packages\driftify\`): `vise.mod.json`, `scripts\driftify.luau`, `modshop\driftify.modshop.json`, `plugins\driftify-core.asi` |
-| `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge) |
+| `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` event) |
+| `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu renderer and click-through layered overlay window/thread |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 and copies it to `dist\` and the package |
 | `plugin\test\driftify_core_test.cpp` | Offline plugin test: fake VISE host + fake 1.0.2.1 image memory |
+| `plugin\test\overlay_preview.cpp` | Offline Direct2D preview tool: renders a `driftify:ui` model JSON to PNG |
 | `plugin\test\validate_package.cpp` | Optional package-manifest check using VISE's own `mod_package.hpp` |
 | `plugin\test\run_tests.ps1` | Builds and runs the plugin test(s) |
 | `third_party\vise\include\vise.h` | VISE public C ABI header (needed to build the plugin) |
@@ -28,7 +30,9 @@ script's synchronous `driftify:rpc` host events.
 | `tests\make_migrate.js` | Derives `run_migrate.luau` (saved-data migration test) from `run_test.luau` |
 | `tests\build_test.js` | Inlines the mock `ui_kit.luau` + `driftify.luau` into the harness |
 | `tests\ui_kit.luau` | Minimal mock of the real `scripts\lib\ui_kit` for the tests |
-| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (18 parts) byte-for-byte |
+| `tests\run_ui_test.luau` | Offline unit test for the Direct2D side-menu Lua layer (navigation, rows, pad, keypad) |
+| `tests\build_ui_test.js` | Extracts the `@@D2D_UI_BEGIN@@`…`@@D2D_UI_END@@` block from `driftify.luau` into `run_ui_test_combined.luau` |
+| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (24 parts) byte-for-byte |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
 | `dist\driftify-core.asi` | Prebuilt plugin |
 | `dist\Driftify-Mod.zip` | Snapshot of the share package (`Driftify-Mod\`) at the time this source folder was built |
@@ -45,9 +49,27 @@ folder.
 
 ## How it works
 
-- `scripts\driftify.luau` is the whole mod: F5 ui_kit menu (Drift / Handling /
-  Stats / Club / Prices), per-car tiers keyed by `<model>|<plate>`, mod-shop
-  labels and price sync, the drivetrain controller and the speedometer HUD.
+- `scripts\driftify.luau` is the mod logic: the Direct2D side-menu model and
+  navigation (Drift / Handling / Stats / Club / Prices, submenus, numeric price
+  keypad), per-car tiers keyed by `<model>|<plate>`, mod-shop labels and price
+  sync, the drivetrain controller and the speedometer HUD.
+- The F5 menu is rendered by `driftify-core.asi` with **Direct2D + DirectWrite**
+  (`plugin\driftify_overlay.hpp`): the script sends the current screen as a
+  view-model on the `driftify:ui` host event and the plugin draws a compact
+  click-through side panel (left edge, modern GTA IV style) in its own layered
+  window owned by the game window — no Present hook and no `ui_kit` page
+  rendering. The **drift combo meter and speedometer HUD cards are Direct2D
+  too** (drawn by the same renderer from the `driftify:hud` view-model), and the
+  script no longer requires `ui_kit` at all.
+- Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
+  **Engine Power** (×1.4/1.9/2.5), **Take-Off Acceleration** (final drive
+  ×1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier — same
+  top speed, more wheel torque; leaves the gearbox on Stock Auto), **Top Speed**
+  (+8/16/25% plus max flat vel ×1.08/1.18/1.30), **Brake Force** (`fBrakeForce`
+  ×1.15/1.30/1.50), **Reinforced Chassis** (`fDeformationScale`
+  ×0.75/0.50/0.25), plus the Traction submenu **Low-Speed Traction** and
+  **High-Speed Traction**. Drift Kit T2+ Assistances still default the car to
+  Driftify Auto; a Driftify Auto default is no longer triggered by Take-Off.
 - Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item (no
   assistance, no input takeover). **T2 Assistances (work in progress)** adds pure
   script input shaping: speed-aware throttle control (cuts power only when the
@@ -69,6 +91,14 @@ folder.
   - `set` `{h, f, v}` → `{ok}` — write a field; first `handling_data` write
     clones the shared `CHandlingData` (`C10+0x18`, 0xF8 bytes) for that car;
     `fGravity` writes are refused.
+  - `get_many` `{h, fs}` → `{ok, vs}` — one RPC reads a comma-separated list
+    of field hashes (used by stock capture and the profile apply prefetch).
+  - `set_many` `{h, fs, vs}` → `{ok, vs}` — one RPC writes a comma-separated
+    list of field hashes with values and returns the readback values.
+  - `get_many` `{h, fs}` → `{ok, vs}` — one RPC reads a comma-separated list
+    of field hashes (used by stock capture and the profile apply prefetch).
+  - `set_many` `{h, fs, vs}` → `{ok, vs}` — one RPC writes a comma-separated
+    list of field hashes with values and returns the readback values.
   - `raw` `{h, o}` / `braw` `{h, o}` → read-only f32 probes (`CHandlingData`
     0x000–0x1000 / brake block 0x000–0x210).
   - `gear` `{h}` → `{g, c}` current gear + gear count; `ratio` `{h, g}` → gear
