@@ -12,6 +12,61 @@ build (Route 2)" snapshot, which is the posted build) is kept in
 
 ---
 
+## 2026-12-30 — Startup loading report, "Driftify Loaded" notice + update notification
+
+### Added
+- **Startup loading card (Direct2D, top-centre):** the first tick shows a
+  click-through notice with a progress bar and real steps: **12%** saved
+  settings → **38%** Driftify Core connection (with plugin version, or an
+  offline notice) → **66%** Mod Shop labels registered → **88%** Mod Shop page
+  → **100%**. It then turns green and shows **"Driftify Loaded"** with
+  **"Press F5 or LB+Right"** (the current rebind is used when the menu shortcut
+  was changed; defaults read exactly `F5 or LB+Right`) for 4.5 s. The notice is
+  hidden/paused while the F5 menu is open and never takes input.
+- **GitHub update notification:** after the loaded message, an amber
+  **"UPDATE AVAILABLE / Driftify needs an update"** card shows `You have
+  v<current> | Latest is v<latest>` and the GitHub releases download line for
+  12 s when a newer stable release exists. The plugin starts one background
+  WinHTTP request to
+  `https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest`
+  (`update_check` RPC) and reports `checking` / `done` / `error`; the script
+  polls it from the tick, so the game never waits on the network. Only the
+  release tag and `html_url` are read — nothing is downloaded or written.
+  Offline, rate-limited or unsupported-plugin checks stay silent; equal/older
+  versions show no notice. The rolling `unstable` pre-release is ignored; the
+  current version comes from `vise.mod.json` (`vise.mod.version`), with a
+  plugin fallback. `DRIFTIFY_UPDATE_URL` overrides the request URL for local
+  update-server tests.
+- Script logs `[driftify] BOOT <pct>% ...`, the exact loaded line
+  `[driftify] Driftify Loaded, Press F5 or LB+Right`, `UPDATE NEEDED ...` /
+  `UPDATE up to date ...` / timeout lines, and the plugin logs
+  `[driftify] update check: <current> -> latest <latest> ...`.
+
+### Changed
+- `driftify_overlay.hpp`: HUD view-model gained a third `notice` card
+  (`title`, `value`, `lines`, `tone`, `progress`) rendered by a dedicated
+  `DrawNoticeCard` with tone-coloured accent rail and optional progress bar /
+  percentage. `driftify:hud` now always carries `notice` alongside `drift` and
+  `speed`; hidden/visible transitions and the F5-menu busy hide still batch into
+  one event per change.
+- `driftify_core.cpp` / `driftify-core.asi` rebuilt (349,184 bytes) with the
+  `update_check` RPC and WinHTTP worker; stop/join on plugin shutdown resets
+  the check for a clean reload.
+
+### Tests
+- Offline logic harness covers all four loading steps, pause/hide while the
+  menu is open, the exact loaded line, deferred update notice ordering, notice
+  text/version/URL/tone, expiry, and logs (`RESULT failures=0`).
+- New `update_check_test.cpp` runs a local mock HTTP server against the built
+  plugin: newer, same, short-tag normalisation, numeric compare, local build
+  ahead, and HTTP 500 error all pass. Live check against GitHub returns
+  `newer=0, latest=0.2.0` (current stable release).
+- UI-layer tests still pass (`RESULT failures=0`), and the notice cards were
+  rendered offline to PNG in loading / loaded / update states for a layout
+  check.
+
+---
+
 ## 2026-12-30 — Performance: lazy Stats refresh + cached brake/steer block lookup
 
 ### Changed

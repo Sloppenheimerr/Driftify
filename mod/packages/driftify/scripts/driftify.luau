@@ -1703,6 +1703,11 @@ local HUD = {
     speed_val = "", speed_l1 = "", speed_l2 = "",
     drift_visible = false, drift_next = 0.0,
     drift_title = "", drift_value = "", drift_l1 = "", drift_l2 = "", drift_l3 = "",
+    -- Startup / update notice card (top-centre Direct2D card, never blocks input).
+    -- Loading progress is reported there, then "Driftify Loaded / Press F5 or
+    -- LB+Right", then any pending update notification.
+    notice_visible = false, notice_title = "", notice_value = "",
+    notice_l1 = "", notice_l2 = "", notice_tone = "info", notice_progress = -1.0,
     -- HUD.sync bookkeeping: dirty is set only where a displayed field or a
     -- visibility flag changes, so the per-tick sync is a cheap early-out.
     dirty = true, sync_hidden = false, sync_busy = false,
@@ -5616,13 +5621,13 @@ local function block_game_controls(): boolean
 end
 
 -- ---------------------------------------------------------------------------
--- Direct2D driving HUD sync (drift meter + speedometer; no ui_kit)
+-- Direct2D HUD sync (drift meter + speedometer + startup/update notice; no ui_kit)
 -- ---------------------------------------------------------------------------
 
--- Sends the two driving HUD cards to driftify-core.asi only when a visible
--- card's content or visibility actually changed. Stored on the HUD table so it
--- adds no extra top-level locals (Luau's 200-register chunk limit).
---   * Both hidden: one tiny "both hidden" event on the transition, then a
+-- Sends the HUD cards to driftify-core.asi only when a visible card's content
+-- or visibility actually changed. Stored on the HUD table so it adds no extra
+-- top-level locals (Luau's 200-register chunk limit).
+--   * All hidden: one tiny "all hidden" event on the transition, then a
 --     branch-only early-out (no table/string allocation per tick).
 --   * Visible: runs only when HUD.dirty was set by the code that changed a
 --     displayed field / flag, or when the menu opened/closed (busy flips).
@@ -5632,11 +5637,12 @@ HUD.sync = function()
     local busy = if type(UI.busy) == "function" then UI.busy() else false
     local drift_vis = (not busy) and HUD.drift_visible and CFG.drift_meter
     local speed_vis = (not busy) and HUD.speed_shown and CFG.speedo
+    local notice_vis = (not busy) and HUD.notice_visible
     local ev = (vise :: any).events
     if type(ev) ~= "table" or type(ev.emit) ~= "function" then
         return
     end
-    if not drift_vis and not speed_vis then
+    if not drift_vis and not speed_vis and not notice_vis then
         if HUD.sync_hidden then
             return
         end
@@ -5646,6 +5652,7 @@ HUD.sync = function()
         pcall(ev.emit, "driftify:hud", {
             drift = { visible = false },
             speed = { visible = false },
+            notice = { visible = false },
         })
         return
     end
@@ -5676,7 +5683,259 @@ HUD.sync = function()
     else
         payload.speed = { visible = false }
     end
+    if notice_vis then
+        payload.notice = {
+            visible = true,
+            title = HUD.notice_title,
+            value = HUD.notice_value,
+            lines = { HUD.notice_l1, HUD.notice_l2 },
+            tone = HUD.notice_tone,
+            progress = HUD.notice_progress,
+        }
+    else
+        payload.notice = { visible = false }
+    end
     pcall(ev.emit, "driftify:hud", payload)
+end
+
+-- ---------------------------------------------------------------------------
+-- Startup loading report + update notification
+-- ---------------------------------------------------------------------------
+-- HUD.boot holds the startup sequence (no extra top-level locals). The first
+-- tick already did the saved-state load, core ping, price refresh and Mod Shop
+-- label registration; this stages a readable progress report on the notice
+-- card, holds the final "Driftify Loaded / Press F5 or LB+Right" message, and
+-- only then shows an update notice if GitHub reports a newer stable release.
+HUD.menu_hint = function(): string
+    local key = CFG.menu_key or "F5"
+    local pads = CFG.menu_pads or {}
+    local pb = pads[CFG.menu_pad or 1] or pads[1]
+    local pad = if type(pb) == "table" and type(pb.label) == "string" then pb.label else "LB+Right"
+    if key == "F5" and pad == "LB+Right" then
+        return "F5 or LB+Right"
+    end
+    return key .. " or " .. pad
+end
+
+HUD.boot = {
+    active = false,
+    mode = "idle", -- boot | loaded | update | idle
+    stage = 0,
+    stage_time = 0.0,
+    stage_delay = { 0.28, 0.34, 0.36, 0.28 },
+    hold_loaded = 4.5,
+    hold_update = 12.0,
+    check_started = false,
+    check_done = false,
+    check_next = 0.0,
+    check_started_at = 0.0,
+    update = nil,
+    update_pending = false,
+    update_shown = false,
+    version = "0.2.0",
+    facts = {
+        core_ok = false, core_ver = "",
+        lab_ok = 0, lab_fail = 0,
+        ms_parts = 0, ms_ready = false,
+    },
+}
+do
+    local vm = (vise :: any).mod
+    if type(vm) == "table" and type(vm.version) == "string" and vm.version ~= "" then
+        HUD.boot.version = vm.version
+    end
+end
+
+HUD.boot_show_stage = function(stage: number)
+    local b = HUD.boot
+    local f = b.facts
+    b.stage = stage
+    b.stage_time = 0.0
+    HUD.notice_visible = true
+    HUD.notice_title = "DRIFTIFY"
+    HUD.dirty = true
+    if stage == 0 then
+        HUD.notice_value = "Loading Driftify"
+        HUD.notice_l1 = "Reading saved settings..."
+        HUD.notice_l2 = "Driftify v" .. tostring(b.version)
+        HUD.notice_tone = "info"
+        HUD.notice_progress = 0.12
+        vise.log("[driftify] BOOT 12% saved settings")
+    elseif stage == 1 then
+        HUD.notice_value = "Loading Driftify"
+        if f.core_ok then
+            HUD.notice_l1 = "Driftify Core v" .. tostring(f.core_ver) .. " connected"
+            HUD.notice_l2 = "Preparing handling modules..."
+        else
+            HUD.notice_l1 = "Driftify Core offline (limited mode)"
+            HUD.notice_l2 = "Skipping handling modules..."
+        end
+        HUD.notice_tone = "info"
+        HUD.notice_progress = 0.38
+        vise.log("[driftify] BOOT 38% core " .. (if f.core_ok then "v" .. tostring(f.core_ver) else "offline"))
+    elseif stage == 2 then
+        HUD.notice_value = "Loading Driftify"
+        if f.lab_fail == 0 then
+            HUD.notice_l1 = string.format("Mod Shop labels registered: %d", f.lab_ok)
+        else
+            HUD.notice_l1 = string.format("Mod Shop labels: %d ok, %d failed", f.lab_ok, f.lab_fail)
+        end
+        HUD.notice_l2 = "Connecting the in-game Mod Shop page..."
+        HUD.notice_tone = "info"
+        HUD.notice_progress = 0.66
+        vise.log(string.format("[driftify] BOOT 66%% shop labels ok=%d fail=%d", f.lab_ok, f.lab_fail))
+    elseif stage == 3 then
+        HUD.notice_value = "Loading Driftify"
+        if f.ms_ready and f.ms_parts > 0 then
+            HUD.notice_l1 = string.format("Mod Shop page ready: %d parts", f.ms_parts)
+        elseif f.ms_ready then
+            HUD.notice_l1 = "Mod Shop page ready"
+        else
+            HUD.notice_l1 = "Mod Shop page will finish in the background"
+        end
+        HUD.notice_l2 = "Finishing up..."
+        HUD.notice_tone = "info"
+        HUD.notice_progress = 0.88
+        vise.log(string.format("[driftify] BOOT 88%% modshop ready=%s parts=%d", tostring(f.ms_ready), f.ms_parts))
+    else
+        b.mode = "loaded"
+        HUD.notice_value = "Driftify Loaded"
+        HUD.notice_l1 = "Press " .. HUD.menu_hint()
+        HUD.notice_l2 = "v" .. tostring(b.version)
+        HUD.notice_tone = "ok"
+        HUD.notice_progress = 1.0
+        vise.log("[driftify] Driftify Loaded, Press " .. HUD.menu_hint())
+    end
+end
+
+HUD.boot_poll_update = function(force: boolean)
+    local b = HUD.boot
+    if b.check_done then
+        return
+    end
+    if not force and clock < b.check_next then
+        return
+    end
+    b.check_next = clock + 0.4
+    if not b.check_started then
+        b.check_started = true
+        b.check_started_at = clock
+    elseif clock - b.check_started_at > 15.0 then
+        b.check_done = true
+        vise.log("[driftify] update check timed out")
+        return
+    end
+    local res = core_call("update_check", { v = b.version })
+    if res == nil or res.ok ~= 1 then
+        b.check_done = true
+        if not CORE.disabled then
+            vise.log("[driftify] update check unavailable (plugin does not support it)")
+        end
+        return
+    end
+    if res.state == "checking" then
+        return
+    end
+    b.check_done = true
+    if res.state == "done" then
+        local newer = res.newer == 1 or res.newer == true
+        local latest = tostring(res.latest or res.tag or "?")
+        if newer then
+            b.update = {
+                latest = latest,
+                current = tostring(res.current or b.version),
+                tag = tostring(res.tag or latest),
+                url = tostring(res.url or ""),
+            }
+            b.update_pending = true
+            vise.log(string.format("[driftify] UPDATE NEEDED current=%s latest=%s url=%s",
+                b.update.current, latest, b.update.url))
+        else
+            vise.log(string.format("[driftify] UPDATE up to date current=%s latest=%s", tostring(b.version), latest))
+        end
+    else
+        vise.log("[driftify] update check skipped (offline or GitHub unavailable)")
+    end
+end
+
+HUD.boot_show_update = function()
+    local b = HUD.boot
+    local u = b.update
+    if u == nil then
+        return
+    end
+    b.mode = "update"
+    b.stage_time = 0.0
+    b.update_pending = false
+    b.update_shown = true
+    HUD.notice_visible = true
+    HUD.notice_title = "UPDATE AVAILABLE"
+    HUD.notice_value = "Driftify needs an update"
+    HUD.notice_l1 = string.format("You have v%s  |  Latest is v%s", u.current, u.latest)
+    HUD.notice_l2 = "Download: github.com/Sloppenheimerr/Driftify/releases"
+    HUD.notice_tone = "warn"
+    HUD.notice_progress = -1.0
+    HUD.dirty = true
+    vise.log(string.format("[driftify] UPDATE NOTICE shown current=%s latest=%s", u.current, u.latest))
+end
+
+HUD.start_boot = function(core_ok: boolean, core_ver: string, lab_ok: number, lab_fail: number,
+                          ms_parts: number, ms_ready: boolean)
+    local b = HUD.boot
+    b.facts.core_ok, b.facts.core_ver = core_ok, core_ver
+    b.facts.lab_ok, b.facts.lab_fail = lab_ok, lab_fail
+    b.facts.ms_parts, b.facts.ms_ready = ms_parts, ms_ready
+    b.active = true
+    b.mode = "boot"
+    b.stage = 0
+    b.stage_time = 0.0
+    b.update_pending = false
+    b.update_shown = false
+    HUD.boot_show_stage(0)
+    HUD.boot_poll_update(true)
+end
+
+HUD.tick_boot = function(dt: number, busy: boolean)
+    local b = HUD.boot
+    if not b.active then
+        return
+    end
+    HUD.boot_poll_update(false)
+    if busy then
+        return -- pause the report/notice hold while the F5 menu is open
+    end
+    b.stage_time += dt
+    if b.mode == "boot" then
+        local delay = b.stage_delay[b.stage + 1] or 0.3
+        if b.stage < 4 and b.stage_time >= delay then
+            HUD.boot_show_stage(b.stage + 1)
+        end
+    elseif b.mode == "loaded" then
+        if b.stage_time >= b.hold_loaded then
+            if b.update_pending and not b.update_shown then
+                HUD.boot_show_update()
+            else
+                HUD.notice_visible = false
+                HUD.dirty = true
+                b.mode = "idle"
+                b.stage_time = 0.0
+            end
+        end
+    elseif b.mode == "idle" then
+        if b.update_pending and not b.update_shown then
+            HUD.boot_show_update()
+        elseif b.check_done then
+            b.active = false
+        end
+    elseif b.mode == "update" then
+        if b.stage_time >= b.hold_update then
+            HUD.notice_visible = false
+            HUD.dirty = true
+            b.mode = "idle"
+            b.active = false
+            b.stage_time = 0.0
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -5700,11 +5959,16 @@ vise.on_tick(function(dt: number)
         if CFG.legacy_front_grip ~= nil then
             save_cfg() -- drop the old global Front Grip key from the saved cfg
         end
+        local core_res = core_call("ping", {})
+        local core_ok = core_res ~= nil and core_res.ok == 1
+        local core_ver = if core_ok and core_res.v ~= nil then tostring(core_res.v) else ""
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
         vise.log(string.format("[driftify] Loaded v0.2.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
+        local ms_parts = 0
+        local ms_ready = false
         local ms = (vise :: any).modshop
         if type(ms) == "table" and type(ms.status) == "function" then
             local ok_st, st = pcall(ms.status)
@@ -5725,10 +5989,17 @@ vise.on_tick(function(dt: number)
                     end
                 end
             end
+            ms_parts = inst
+            if ok_av and av == true and inst > 0 then
+                ms_ready = true
+            end
             vise.log(string.format("[driftify] MODSHOP status=%s available=%s registered=%d driftify_installed=%d%s",
                 if ok_st then tostring(st) else "?", if ok_av then tostring(av) else "?", n, inst,
                 if first_bad ~= nil then (" first_bad=" .. first_bad) else ""))
         end
+        -- Show the startup loading report, then "Driftify Loaded, Press F5 or LB+Right",
+        -- and only after that an update notice when GitHub has a newer release.
+        HUD.start_boot(core_ok, core_ver, lab_ok, lab_fail, ms_parts, ms_ready)
     end
 
     DBG.tui0 = CFG.now_ms()
@@ -6450,8 +6721,10 @@ vise.on_tick(function(dt: number)
         end
     end
 
-    -- Push the Direct2D driving HUD (drift meter + speedometer) to the plugin;
+    -- Advance the startup loading report / notice hold (top-centre notice card)
+    -- and push the Direct2D HUD (drift meter, speedometer, notice) to the plugin;
     -- a no-op unless a card's text or visibility changed this tick.
+    HUD.tick_boot(dt, is_open)
     DBG.th0 = CFG.now_ms()
     HUD.sync()
     DBG.th1 = CFG.now_ms()

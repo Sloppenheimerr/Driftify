@@ -28,6 +28,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winhttp.h>
 
 #include <vise.h>
 
@@ -46,11 +47,18 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
+
+#pragma comment(lib, "winhttp.lib")
 
 namespace {
 
 constexpr const char* kPluginVersion = "0.2.0";
+constexpr wchar_t kUpdateUrlDefault[] =
+    L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
+constexpr wchar_t kUpdateUrlFallback[] =
+    L"https://github.com/Sloppenheimerr/Driftify/releases/latest";
 constexpr uintptr_t kMinValidPtr = 0x10000u;
 constexpr uint32_t kMaxComponentsPerEntity = 256u;
 constexpr uint64_t kMaxComponentStride = 0x100000u;
@@ -235,6 +243,19 @@ struct State {
     uint32_t clones_made = 0;
 
     bool logged_no_bind = false;
+
+    // Async GitHub update check (started once per session by the "update_check" RPC).
+    std::mutex update_mu;
+    std::thread update_thread;
+    std::atomic<bool> update_stop{false};
+    bool update_started = false;
+    std::string update_state = "idle"; // idle | checking | done | error
+    std::string update_current;
+    std::string update_latest;
+    std::string update_tag;
+    std::string update_url;
+    std::string update_error;
+    bool update_newer = false;
 };
 
 State g_state;
@@ -1101,6 +1122,346 @@ void respond_id_ok(uint64_t id, bool ok) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// GitHub update check.
+//
+// The Luau sandbox has no HTTP API, so the plugin runs one background WinHTTP
+// GET for the latest stable GitHub release of Sloppenheimerr/Driftify. The
+// script starts it with the "update_check" RPC and polls that RPC until the
+// state is "done" (newer = 0/1, latest, tag, url) or "error". Nothing is ever
+// downloaded or written, the game tick never waits for the network, and an
+// offline / rate-limited answer is treated as "no update information".
+//
+// DRIFTIFY_UPDATE_URL overrides the request URL (http or https) for local
+// update-server tests.
+// ---------------------------------------------------------------------------
+
+using Version4 = std::array<int, 4>;
+
+bool parse_version(const std::string& raw, Version4& out) noexcept
+{
+    out = {0, 0, 0, 0};
+    std::size_t i = 0u;
+    while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n'))
+        ++i;
+    if (i < raw.size() && (raw[i] == 'v' || raw[i] == 'V'))
+        ++i;
+    bool any = false;
+    for (std::size_t part = 0u; part < out.size(); ++part) {
+        if (i >= raw.size() || raw[i] < '0' || raw[i] > '9')
+            break;
+        int value = 0;
+        while (i < raw.size() && raw[i] >= '0' && raw[i] <= '9') {
+            if (value < 1000000)
+                value = value * 10 + (raw[i] - '0');
+            ++i;
+        }
+        out[part] = value;
+        any = true;
+        if (i < raw.size() && raw[i] == '.') {
+            ++i;
+            continue;
+        }
+        break;
+    }
+    return any;
+}
+
+int compare_version(const Version4& a, const Version4& b) noexcept
+{
+    for (std::size_t i = 0u; i < a.size(); ++i) {
+        if (a[i] != b[i])
+            return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+std::string format_version(const Version4& v)
+{
+    return std::to_string(v[0]) + "." + std::to_string(v[1]) + "." + std::to_string(v[2]);
+}
+
+std::string json_escape(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size() + 8u);
+    for (const unsigned char c : text) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 0x20u) {
+                char esc[8]{};
+                std::snprintf(esc, sizeof(esc), "\\u%04x", static_cast<unsigned>(c));
+                out += esc;
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+std::wstring update_check_url()
+{
+    wchar_t buf[2048]{};
+    const DWORD n = GetEnvironmentVariableW(L"DRIFTIFY_UPDATE_URL", buf, 2048);
+    if (n > 0u && n < 2048u)
+        return std::wstring(buf, n);
+    return std::wstring(kUpdateUrlDefault);
+}
+
+bool http_get_text(const std::wstring& url, std::string& body, std::string& error) noexcept
+{
+    body.clear();
+    error.clear();
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    wchar_t extra[1024]{};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = static_cast<DWORD>(std::size(host));
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+    parts.lpszExtraInfo = extra;
+    parts.dwExtraInfoLength = static_cast<DWORD>(std::size(extra));
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0u, &parts)) {
+        error = "invalid update URL";
+        return false;
+    }
+    std::wstring target(path);
+    target.append(extra);
+
+    HINTERNET session = WinHttpOpen(L"Driftify-UpdateCheck/1.0",
+                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0u);
+    if (!session) {
+        session = WinHttpOpen(L"Driftify-UpdateCheck/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
+    }
+    if (!session) {
+        error = "WinHttpOpen failed";
+        return false;
+    }
+    // Short timeouts keep shutdown joins bounded if the game is closed while
+    // the check is still in flight; an offline/blocked network is skipped.
+    WinHttpSetTimeouts(session, 1500, 1500, 2000, 3000);
+    HINTERNET connect = nullptr;
+    HINTERNET request = nullptr;
+    auto cleanup = [&]() {
+        if (request)
+            WinHttpCloseHandle(request);
+        if (connect)
+            WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+    };
+
+    if (g_state.update_stop.load(std::memory_order_acquire)) {
+        cleanup();
+        return false;
+    }
+    connect = WinHttpConnect(session, host, parts.nPort, 0u);
+    if (!connect) {
+        error = "WinHttpConnect failed";
+        cleanup();
+        return false;
+    }
+    const DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0u;
+    request = WinHttpOpenRequest(connect, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                 WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!request) {
+        error = "WinHttpOpenRequest failed";
+        cleanup();
+        return false;
+    }
+    static const wchar_t kHeaders[] =
+        L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+    (void)WinHttpAddRequestHeaders(request, kHeaders, static_cast<DWORD>(-1),
+                                   WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0u, WINHTTP_NO_REQUEST_DATA, 0u,
+                            0u, 0u) ||
+        !WinHttpReceiveResponse(request, nullptr)) {
+        error = "request failed";
+        cleanup();
+        return false;
+    }
+    DWORD status = 0u;
+    DWORD status_size = sizeof(status);
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        error = "status query failed";
+        cleanup();
+        return false;
+    }
+    if (status != 200u) {
+        error = "HTTP " + std::to_string(status);
+        cleanup();
+        return false;
+    }
+    constexpr std::size_t kMaxBody = 512u * 1024u;
+    for (;;) {
+        if (g_state.update_stop.load(std::memory_order_acquire)) {
+            cleanup();
+            return false;
+        }
+        DWORD available = 0u;
+        if (!WinHttpQueryDataAvailable(request, &available)) {
+            error = "read failed";
+            cleanup();
+            return false;
+        }
+        if (available == 0u)
+            break;
+        if (body.size() + available > kMaxBody) {
+            error = "response too large";
+            cleanup();
+            return false;
+        }
+        std::string chunk(available, '\0');
+        DWORD got = 0u;
+        if (!WinHttpReadData(request, chunk.data(), available, &got)) {
+            error = "read failed";
+            cleanup();
+            return false;
+        }
+        if (got == 0u)
+            break;
+        body.append(chunk.data(), got);
+    }
+    cleanup();
+    return true;
+}
+
+void run_update_check(std::string current, std::wstring url) noexcept
+{
+    try {
+        std::string error;
+        std::string body;
+        bool ok = http_get_text(url, body, error);
+        std::string tag;
+        std::string release_url;
+        Version4 remote{};
+        Version4 local{};
+        bool newer = false;
+        std::string latest;
+        if (ok && (!json_string(body, "tag_name", tag) || !parse_version(tag, remote))) {
+            ok = false;
+            error = "release JSON missing tag_name";
+        }
+        if (ok && !parse_version(current, local)) {
+            current = kPluginVersion;
+            if (!parse_version(current, local)) {
+                ok = false;
+                error = "invalid local version";
+            }
+        }
+        if (ok) {
+            latest = format_version(remote);
+            newer = compare_version(remote, local) > 0;
+            if (!json_string(body, "html_url", release_url) || release_url.empty()) {
+                release_url.clear();
+                for (const wchar_t* p = kUpdateUrlFallback; p && *p; ++p)
+                    release_url.push_back(static_cast<char>(*p));
+            }
+        }
+        if (g_state.update_stop.load(std::memory_order_acquire))
+            return;
+        {
+            std::lock_guard<std::mutex> lock(g_state.update_mu);
+            g_state.update_current = current;
+            if (ok) {
+                g_state.update_state = "done";
+                g_state.update_latest = latest;
+                g_state.update_tag = tag;
+                g_state.update_url = release_url;
+                g_state.update_newer = newer;
+                g_state.update_error.clear();
+            } else {
+                g_state.update_state = "error";
+                g_state.update_error = error.empty() ? "request failed" : error;
+            }
+        }
+        if (ok) {
+            std::string line = "[driftify] update check: " + current + " -> latest " + latest +
+                               (newer ? " (update available)" : " (up to date)");
+            log_line(VISE_LOG_INFO, line);
+        } else {
+            log_line(VISE_LOG_INFO, "[driftify] update check skipped: " + error);
+        }
+    } catch (...) {
+        if (!g_state.update_stop.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(g_state.update_mu);
+            g_state.update_state = "error";
+            g_state.update_error = "exception";
+        }
+    }
+}
+
+void start_update_check(const std::string& requested) noexcept
+{
+    Version4 parsed{};
+    const std::string current =
+        parse_version(requested, parsed) ? requested : std::string(kPluginVersion);
+    const std::wstring url = update_check_url();
+    std::lock_guard<std::mutex> lock(g_state.update_mu);
+    if (g_state.update_started)
+        return;
+    g_state.update_started = true;
+    g_state.update_state = "checking";
+    g_state.update_current = current;
+    g_state.update_latest.clear();
+    g_state.update_tag.clear();
+    g_state.update_url.clear();
+    g_state.update_error.clear();
+    g_state.update_newer = false;
+    g_state.update_stop.store(false, std::memory_order_release);
+    try {
+        g_state.update_thread = std::thread([current, url]() { run_update_check(current, url); });
+    } catch (...) {
+        g_state.update_state = "error";
+        g_state.update_error = "thread";
+    }
+}
+
+void stop_update_check() noexcept
+{
+    g_state.update_stop.store(true, std::memory_order_release);
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(g_state.update_mu);
+        if (g_state.update_thread.joinable())
+            worker = std::move(g_state.update_thread);
+    }
+    if (worker.joinable()) {
+        if (worker.get_id() == std::this_thread::get_id())
+            worker.detach();
+        else
+            worker.join();
+    }
+}
+
+void reset_update_check() noexcept
+{
+    std::lock_guard<std::mutex> lock(g_state.update_mu);
+    g_state.update_started = false;
+    g_state.update_state = "idle";
+    g_state.update_current.clear();
+    g_state.update_latest.clear();
+    g_state.update_tag.clear();
+    g_state.update_url.clear();
+    g_state.update_error.clear();
+    g_state.update_newer = false;
+    g_state.update_stop.store(false, std::memory_order_release);
+}
+
+// ---------------------------------------------------------------------------
 // Kerosene (ViceHook plugin) "Drivetrain & Sound" detection.
 // Kerosene stores its runtime state in <vise data>\plugins\Kerosene\drivetrain.ini
 // as "enabled=0|1". Driftify locates that file relative to its own module path
@@ -1219,6 +1580,39 @@ void handle_rpc(std::string_view payload_view) noexcept
                                         static_cast<unsigned long long>(id), kPluginVersion);
             if (n > 0)
                 send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
+        if (op == "update_check") {
+            std::string requested;
+            if (!json_string(body, "v", requested) || requested.empty())
+                requested = kPluginVersion;
+            start_update_check(requested);
+            std::string state, current, latest, tag, url;
+            bool newer = false;
+            {
+                std::lock_guard<std::mutex> lock(g_state.update_mu);
+                state = g_state.update_state;
+                current = g_state.update_current;
+                latest = g_state.update_latest;
+                tag = g_state.update_tag;
+                url = g_state.update_url;
+                newer = g_state.update_newer;
+            }
+            std::string resp = "{\"id\":" + std::to_string(static_cast<unsigned long long>(id)) +
+                               ",\"ok\":1,\"state\":\"" + json_escape(state) + "\"";
+            if (state == "done") {
+                resp += ",\"newer\":";
+                resp += newer ? "1" : "0";
+                resp += ",\"current\":\"" + json_escape(current) + "\"";
+                resp += ",\"latest\":\"" + json_escape(latest) + "\"";
+                resp += ",\"tag\":\"" + json_escape(tag) + "\"";
+                resp += ",\"url\":\"" + json_escape(url) + "\"";
+            } else if (state == "error") {
+                resp += ",\"current\":\"" + json_escape(current) + "\"";
+            }
+            resp += "}";
+            send_response(resp.c_str(), resp.size());
             return;
         }
 
@@ -1647,6 +2041,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     if (g_state.host)
         return VISE_ERR_ALREADY_REGISTERED;
 
+    reset_update_check();
     g_state.host = host;
     g_state.faulted.store(false, std::memory_order_release);
     driftify::overlay::g_log_cb = &overlay_log_callback;
@@ -1713,6 +2108,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     g_state.hud_sub = {};
     driftify::overlay::Overlay::Instance().Stop();
     driftify::overlay::HudOverlay::Instance().Stop();
+    stop_update_check();
     host->log(host->ctx, VISE_LOG_INFO, view_of("driftify-core shutdown"));
     g_state.host = nullptr;
+    reset_update_check();
 }

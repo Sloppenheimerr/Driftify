@@ -55,9 +55,21 @@ folder.
   view-model on the `driftify:ui` host event and the plugin draws a compact
   click-through side panel (left edge, modern GTA IV style) in its own layered
   window owned by the game window — no Present hook and no `ui_kit` page
-  rendering. The **drift combo meter and speedometer HUD cards are Direct2D
-  too** (drawn by the same renderer from the `driftify:hud` view-model), and the
-  script no longer requires `ui_kit` at all.
+  rendering. The **drift combo meter, speedometer and startup/update notice
+  cards are Direct2D too** (drawn by the same renderer from the `driftify:hud`
+  view-model), and the script no longer requires `ui_kit` at all.
+- **Startup loading report:** the first tick shows a click-through top-centre
+  card with a progress bar: saved settings → Driftify Core connection → Mod Shop
+  labels → Mod Shop page. It then turns green and shows **"Driftify Loaded"**
+  with **"Press F5 or LB+Right"** (or the current rebind) for 4.5 seconds. The
+  report pauses while the F5 menu is open.
+- **Update notification:** once per session, after the loaded message, the
+  plugin asks GitHub for `Sloppenheimerr/Driftify`'s latest stable release in a
+  background WinHTTP request (never blocks the game tick, downloads or writes
+  nothing). If the release tag is newer than `vise.mod.json`'s `version`, an
+  amber card says **"Driftify needs an update"**, shows current and latest
+  versions, and points at the GitHub releases page for 12 seconds. Offline or
+  failed checks stay silent; equal/older releases show nothing.
 - Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
   **Engine Power** (×1.4/1.9/2.5), **Take-Off Acceleration** (final drive
   ×1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier — same
@@ -182,6 +194,14 @@ powershell -ExecutionPolicy Bypass -File tools\build_unstable.ps1
 - Share package (local, not in this repo): build the plugin, copy
   `mod\packages\driftify\` over `Driftify-Mod\files\packages\driftify\`, then
   re-zip `Driftify-Mod\` as `Driftify-Mod.zip`.
+- **Release versions drive the update notice:** bump `version` in
+  `mod\packages\driftify\vise.mod.json` when publishing a release. The script
+  sends that version with the `update_check` RPC; the latest non-prerelease
+  GitHub release tag (for example `v0.3.0`) is compared numerically against it.
+  The `unstable` rolling pre-release is ignored so unstable users are not
+  nagged. For local testing, set `DRIFTIFY_UPDATE_URL` to an `http(s)` URL that
+  returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) — this
+  overrides only the request URL and is read once when the check starts.
 - Uninstall from a machine: delete
   `%LOCALAPPDATA%\vodka-continued\packages\driftify\` (and
   `scripts\.data\driftify.json` to drop saved tiers). `vise_core.dll` is the

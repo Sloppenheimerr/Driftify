@@ -444,16 +444,27 @@ inline bool parse_ui_model_json(const std::string& json_text, UiModel& out)
 // Driving HUD view-model sent by driftify.luau on the "driftify:hud" event.
 // ---------------------------------------------------------------------------
 
+enum class CardStyle {
+    Drift,
+    Speed,
+    Notice,
+};
+
 struct UiHudCard {
     bool visible = false;
     std::wstring title;
     std::wstring value;
     std::vector<std::wstring> lines;
+    // Notice-only fields (ignored by the drift and speedometer cards):
+    // progress < 0 hides the progress bar, 0..1 draws it; tone picks the accent.
+    float progress = -1.0f;
+    std::wstring tone; // "info" | "ok" | "warn"
 };
 
 struct UiHudModel {
     UiHudCard drift;
     UiHudCard speed;
+    UiHudCard notice;
 };
 
 inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
@@ -473,11 +484,15 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
                     if (ln.type == JVal::Str)
                         card.lines.push_back(utf8_to_wide(ln.s));
         }
+        card.progress = std::clamp(static_cast<float>(jnum(obj, "progress", -1.0)), -1.0f, 1.0f);
+        card.tone = jstr(obj, "tone");
     };
     if (const JVal* d = root.find("drift"))
         parse_card(*d, m.drift);
     if (const JVal* s = root.find("speed"))
         parse_card(*s, m.speed);
+    if (const JVal* n = root.find("notice"))
+        parse_card(*n, m.notice);
     out = std::move(m);
     return true;
 }
@@ -577,9 +592,9 @@ public:
         return SUCCEEDED(hr);
     }
 
-    // Draw one HUD card (drift or speedometer) into the target bitmap of size
-    // (w, h) pixels, transparent background, no backdrop.
-    bool RenderCardToWic(const UiHudCard& card, bool speed, IWICBitmap* target, UINT w, UINT h, float s)
+    // Draw one HUD card (drift meter, speedometer or startup/update notice) into
+    // the target bitmap of size (w, h) pixels, transparent background, no backdrop.
+    bool RenderCardToWic(const UiHudCard& card, CardStyle style, IWICBitmap* target, UINT w, UINT h, float s)
     {
         if (!Init() || !target || w == 0 || h == 0)
             return false;
@@ -589,7 +604,7 @@ public:
         rt->BeginDraw();
         rt->Clear(D2D1::ColorF(0, 0, 0, 0));
         EnsureBrush(rt);
-        DrawCard(rt, card, static_cast<float>(w), static_cast<float>(h), s, 1.0f, speed);
+        DrawCard(rt, card, static_cast<float>(w), static_cast<float>(h), s, 1.0f, style);
         const HRESULT hr = rt->EndDraw();
         if (hr == D2DERR_RECREATE_TARGET)
             DropTarget(rt);
@@ -798,8 +813,13 @@ private:
 
     // ------------------------------------------------------------------ hud card
 
-    void DrawCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a, bool speed)
+    void DrawCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a, CardStyle style)
     {
+        if (style == CardStyle::Notice) {
+            DrawNoticeCard(rt, c, W, H, s, a);
+            return;
+        }
+        const bool speed = style == CardStyle::Speed;
         (void)H;
         const float r = 8.0f * s;
         Round(rt, 0, 0, W, H, r, Col(0x0A0C10, 0.84f, a));
@@ -824,6 +844,65 @@ private:
             Text(rt, ln, pad, y, inner_w, line_h, 12.5f * s, 400,
                  DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xA9B0B9, 0.98f, a));
             y += 16.0f * s;
+        }
+    }
+
+    // Startup / update notice: a wider card with a coloured accent rail, an
+    // optional progress bar (loading) and up to two detail lines.
+    void DrawNoticeCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a)
+    {
+        uint32_t accent_rgb = 0x8E96A0;
+        if (c.tone == L"ok")
+            accent_rgb = 0x46D39A; // loaded / ready
+        else if (c.tone == L"warn")
+            accent_rgb = 0xF2B84B; // update available
+        else if (c.tone == L"info" || c.tone.empty())
+            accent_rgb = 0x5AA7FF; // loading
+
+        const float r = 10.0f * s;
+        Round(rt, 0, 0, W, H, r, Col(0x090B10, 0.92f, a));
+        RoundStroke(rt, 0.5f, 0.5f, W - 1.0f, H - 1.0f, r, 1.0f * s, Col(0xFFFFFF, 0.16f, a));
+        // Accent rail inset on the left edge.
+        Round(rt, 1.0f * s, 14.0f * s, 4.0f * s, H - 28.0f * s, 2.0f * s, Col(accent_rgb, 0.98f, a));
+
+        const float pad = 26.0f * s;
+        const float inner_w = W - pad - 22.0f * s;
+        // Eyebrow / title.
+        Text(rt, c.title, pad, 13.0f * s, inner_w, 15.0f * s, 11.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(accent_rgb, 0.98f, a));
+        // Big value.
+        Text(rt, c.value, pad, 32.0f * s, inner_w, 36.0f * s, 26.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xF5F6F8, 1.0f, a));
+
+        const bool has_progress = c.progress >= 0.0f;
+        const float bar_h = 6.0f * s;
+        const float bar_y = H - 24.0f * s;
+        const float pct_w = 44.0f * s;
+        const float bar_w = std::max(inner_w - pct_w, 60.0f * s);
+        const float line_h = 18.0f * s;
+        const float lines_bottom = has_progress ? (bar_y - 8.0f * s) : (H - 10.0f * s);
+        float y = 70.0f * s;
+        for (const auto& ln : c.lines) {
+            if (ln.empty())
+                continue;
+            if (y + line_h > lines_bottom + 1.0f * s)
+                break;
+            Text(rt, ln, pad, y, inner_w, line_h, 13.5f * s, 400,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xB9C1CB, 0.98f, a));
+            y += line_h;
+        }
+
+        if (has_progress) {
+            const float p = std::clamp(c.progress, 0.0f, 1.0f);
+            Round(rt, pad, bar_y, bar_w, bar_h, bar_h * 0.5f, Col(0xFFFFFF, 0.11f, a));
+            if (p > 0.0f) {
+                const float fill = std::max(bar_h, bar_w * p);
+                Round(rt, pad, bar_y, fill, bar_h, bar_h * 0.5f, Col(accent_rgb, 0.98f, a));
+            }
+            wchar_t pct[16]{};
+            std::swprintf(pct, 16, L"%d%%", static_cast<int>(std::lround(p * 100.0f)));
+            Text(rt, pct, W - 22.0f * s - pct_w, bar_y - 7.0f * s, pct_w, 20.0f * s, 12.0f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_TRAILING, Col(accent_rgb, 0.98f, a));
         }
     }
 
@@ -1661,9 +1740,10 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Driving HUD overlay: two small click-through cards (drift meter top-right,
-// speedometer bottom-right), drawn only when their content or visibility
-// changes. Independent of the menu overlay; shares no D2D state with it.
+// HUD overlay: click-through cards, drawn only when their content or visibility
+// changes: drift meter top-right, speedometer bottom-right, and a startup /
+// update notice top-centre. Independent of the menu overlay; shares no D2D
+// state with it.
 // ---------------------------------------------------------------------------
 
 class HudOverlay {
@@ -1732,6 +1812,10 @@ private:
             s.push_back('|');
             s += utf8_from_wide(ln);
         }
+        char tail[64]{};
+        std::snprintf(tail, sizeof(tail), "|%.3f|", static_cast<double>(c.progress));
+        s += tail;
+        s += utf8_from_wide(c.tone);
         return s;
     }
 
@@ -1747,6 +1831,7 @@ private:
 
     struct Pane {
         int id = 0;
+        CardStyle style = CardStyle::Drift;
         HWND hwnd = nullptr;
         HDC dc = nullptr;
         HBITMAP dib = nullptr;
@@ -1850,15 +1935,33 @@ private:
         return true;
     }
 
+    static const char* StyleName(CardStyle style) noexcept
+    {
+        switch (style) {
+        case CardStyle::Speed:
+            return "speed";
+        case CardStyle::Notice:
+            return "notice";
+        case CardStyle::Drift:
+        default:
+            return "drift";
+        }
+    }
+
     void ThreadMain()
     {
         (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         if (!renderer_.Init())
             return;
         UiHudModel incoming;
-        Pane drift, speed;
+        Pane drift, speed, notice;
         drift.id = 0;
+        drift.style = CardStyle::Drift;
         speed.id = 1;
+        speed.style = CardStyle::Speed;
+        notice.id = 2;
+        notice.style = CardStyle::Notice;
+        Pane* const all_panes[3] = {&drift, &speed, &notice};
         bool have_last_active = false;
         bool last_active = false;
         uint64_t active_since = 0; // when the game last (re)gained the foreground
@@ -1873,14 +1976,13 @@ private:
                 if (has_incoming_) {
                     incoming = std::move(incoming_);
                     has_incoming_ = false;
-                    Pane* panes[2] = {&drift, &speed};
-                    const UiHudCard* cards[2] = {&incoming.drift, &incoming.speed};
-                    for (int i = 0; i < 2; ++i) {
+                    const UiHudCard* cards[3] = {&incoming.drift, &incoming.speed, &incoming.notice};
+                    for (int i = 0; i < 3; ++i) {
                         const std::string sig = CardSig(*cards[i]);
-                        if (sig != panes[i]->sig) {
-                            panes[i]->sig = sig;
-                            panes[i]->model = *cards[i];
-                            panes[i]->dirty = true;
+                        if (sig != all_panes[i]->sig) {
+                            all_panes[i]->sig = sig;
+                            all_panes[i]->model = *cards[i];
+                            all_panes[i]->dirty = true;
                         }
                     }
                 }
@@ -1907,9 +2009,10 @@ private:
                                  now - active_since >= kForegroundSettleMs;
             const bool drift_vis = settled && drift.model.visible;
             const bool speed_vis = settled && speed.model.visible;
+            const bool notice_vis = settled && notice.model.visible;
 
-            if (!drift_vis && !speed_vis) {
-                for (Pane* p : {&drift, &speed})
+            if (!drift_vis && !speed_vis && !notice_vis) {
+                for (Pane* p : all_panes)
                     if (p->shown)
                         ShowWindow(p->hwnd, SW_HIDE), p->shown = false;
                 // No card visible: wake on a new model, window messages, or every
@@ -1923,7 +2026,7 @@ private:
             const float s = std::clamp(std::min(sh / 1080.0f, sw / 1600.0f), 0.55f, 2.6f);
             const float margin = 24.0f * s;
 
-            auto render_pane = [&](Pane& p, bool is_speed, const UiHudCard& card, UINT w, UINT h, POINT dst) {
+            auto render_pane = [&](Pane& p, const UiHudCard& card, UINT w, UINT h, POINT dst) {
                 if (!card.visible) {
                     if (p.shown)
                         ShowWindow(p.hwnd, SW_HIDE), p.shown = false;
@@ -1933,7 +2036,7 @@ private:
                     return;
                 if (p.dirty) {
                     const double t0 = QpcMs();
-                    if (renderer_.RenderCardToWic(card, is_speed, p.bmp.Get(), w, h, s)) {
+                    if (renderer_.RenderCardToWic(card, p.style, p.bmp.Get(), w, h, s)) {
                         const UINT stride = w * 4u;
                         p.bmp->CopyPixels(nullptr, stride, stride * h, static_cast<BYTE*>(p.bits));
                         Present(p, dst);
@@ -1946,7 +2049,7 @@ private:
                         last_draw_log = now;
                         char lb[128]{};
                         std::snprintf(lb, sizeof(lb), "[driftify] HUD card draw %.1fms (%s)",
-                                      draw_ms, is_speed ? "speed" : "drift");
+                                      draw_ms, StyleName(p.style));
                         LogOverlay(lb);
                     }
                 } else if (p.pos.x != dst.x || p.pos.y != dst.y || !p.shown) {
@@ -1958,20 +2061,31 @@ private:
             const UINT drift_h = static_cast<UINT>(std::lround(150.0f * s));
             const POINT drift_pos{static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(drift_w)),
                                   static_cast<LONG>(gw.origin.y + std::lround(margin))};
-            render_pane(drift, false, drift.model, drift_w, drift_h, drift_pos);
+            render_pane(drift, drift.model, drift_w, drift_h, drift_pos);
 
             const UINT speed_w = static_cast<UINT>(std::lround(300.0f * s));
             const UINT speed_h = static_cast<UINT>(std::lround(104.0f * s));
             const POINT speed_pos{static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(speed_w)),
                                   static_cast<LONG>(gw.origin.y + gw.size.cy - std::lround(margin) - static_cast<LONG>(speed_h))};
-            render_pane(speed, true, speed.model, speed_w, speed_h, speed_pos);
+            render_pane(speed, speed.model, speed_w, speed_h, speed_pos);
+
+            // Startup / update notice: top-centre, same top margin as the drift card.
+            const UINT notice_w = static_cast<UINT>(std::lround(540.0f * s));
+            const UINT notice_h = static_cast<UINT>(std::lround(138.0f * s));
+            LONG notice_x = static_cast<LONG>(gw.origin.x) +
+                            (static_cast<LONG>(gw.size.cx) - static_cast<LONG>(notice_w)) / 2;
+            const LONG min_notice_x = static_cast<LONG>(gw.origin.x + std::lround(margin));
+            if (notice_x < min_notice_x)
+                notice_x = min_notice_x;
+            const POINT notice_pos{notice_x, static_cast<LONG>(gw.origin.y + std::lround(margin))};
+            render_pane(notice, notice.model, notice_w, notice_h, notice_pos);
 
             // Fast topmost re-assert for a short burst after the game regains
             // the foreground, then once a second while the cards stay visible.
             const uint64_t topmost_every =
                 now - active_since < kTopmostBurstWindowMs ? kTopmostBurstMs : kTopmostReassertMs;
             if (now - last_topmost >= topmost_every) {
-                for (Pane* p : {&drift, &speed})
+                for (Pane* p : all_panes)
                     if (p->shown)
                         ForceOverlayTopmost(p->hwnd);
                 last_topmost = now;
@@ -1985,6 +2099,7 @@ private:
 
         ClosePane(drift);
         ClosePane(speed);
+        ClosePane(notice);
         CoUninitialize();
     }
 
