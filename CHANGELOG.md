@@ -1,13 +1,125 @@
 # Driftify — Changelog
 
 All notable changes to **Driftify** (GTA VI 1.0.2.1, stock VISE 1.2.x).
-Official mod version: **0.3.0**.
+Official mod version: **0.4.0**.
 
-**v0.3.0 lists ONLY the differences from v0.2** (the previous release).
-Older history up to and including v0.2 is kept below and in
+**v0.4.0 lists ONLY the differences from v0.3** (the previous release).
+Older history up to and including v0.3 is kept below and in
 `CHANGELOG-full-history.md` in the source tree.
 
 ---
+
+## 2026-12-31 - v0.4.0 (changes since v0.3.0)
+
+### Added
+
+- **Teleport tab (F5 > Teleport):** self-contained, no other mod required.
+  - **DRIFT SPOTS:** 7 built-in spots - Gelhorn Drag Parking Lot, VCIA Loops,
+    Panos Plaza Lot, Go-Kart Track, Mnt Kal Downhill Turns, Gelhorn RW Access
+    Roads, Millport Dock (Restricted) - each with coordinates and heading
+    (the badge shows the heading in degrees).
+  - **CUSTOM SPOTS:** up to 16 spots saved from your current position
+    ("Save current spot...", text keyboard). Each spot opens a submenu with
+    Teleport here / Rename spot... / Delete spot. Saving with an existing name
+    updates that spot.
+  - **CHECKPOINT:** Set checkpoint saves your current position and heading;
+    Return to checkpoint warps back. Both persist across restarts.
+  - **Bindable checkpoint keys (default Unbound):** Set checkpoint key and
+    Return checkpoint key - Accept arms "Press key...", then press the key
+    (8 s timeout). Keys already used by the menu/tune/shift shortcuts or the
+    other checkpoint key are rejected. Clear checkpoint keys unbinds both.
+    Hotkeys only fire while the menu is closed.
+  - Warps use the streaming-collision flow (LOAD_SCENE_START_SPHERE,
+    SET_FOCUS_POS_AND_VEL, REQUEST_COLLISION_AT_COORD,
+    ENTITY::SET_ENTITY_COORDS_NO_OFFSET, SET_VEHICLE_ON_GROUND_PROPERLY /
+    PLACE_ENTITY_ON_GROUND_PROPERLY) with heading in radians; works in a
+    vehicle or on foot and clamps X/Y to the Leonida map bounds.
+- **New upgrades (F5 and Mod Shop, now 33 Mod Shop parts):**
+  - **Front Grip I / II / III** (Traction tab): front-axle tyre friction and
+    grip caps x stock 1.20 / 1.45 / 1.75 (countersteer grip).
+  - **Rear Grip I / II / III** (Traction tab): rear-axle tyre friction and
+    grip caps x stock 1.20 / 1.45 / 1.75.
+  - **Handbrake Force I / II / III** (Handling tab): fHandBrakeForce x stock
+    1.25 / 1.60 / 2.00 (stronger rear lock; composes with downhill handbrake
+    softening).
+  - Base $1,500 each (T2 $3,750, T3 $7,500), editable on the Prices tab.
+- **Sliders (F6 > Sliders):**
+  - New sliders: **Front Grip** (front tyres x stock), **Rear Grip** (signed
+    bias -3 ... 0 ... +3 -> x0.50 / 0.65 / 0.80 / 1.00 / 1.20 / 1.45 / 1.75
+    on the rear axle only) and **Handbrake Force** (x stock).
+  - **Slider interval** now offers **1 / 5 / 10 / 25 / 50 / 100** steps per
+    left/right press (was 5 / 10 / 25 / 50 / 100). Small ladders (Rear Grip,
+    Drift Kit) always move one tick per press regardless of the interval.
+  - Ranges now reach the plugin field limits (Engine Power 0.10-20.00x,
+    Low-Speed Traction 0-1000x, High-Speed Traction 0-2000x, Brake Force
+    0-1000x, Top Speed +0-100%, Crash Deformation 0-10x, ...). Multiplier
+    sliders also get a per-car ceiling (the multiplier where the field hits
+    its plugin max).
+  - Accept on any slider opens the numeric keyboard, now with minus and
+    decimal support; prices accept exact values up to MAX_PRICE.
+  - Top Speed max-flat-speed curve unified to 1 + 0.012 x pct; Front Traction
+    Bias slider is 0-1 and defaults to the car's stock value.
+- **Full drift HUD + trick popup:** Options > **Full drift HUD** (ON by
+  default) shows the full drift card - state pill (IN TARGET / NEAR LIMIT /
+  ROTATION), slip-vs-target bar 0-90 deg with green/amber/red zones, nose-vs-
+  travel arrows + yaw arc and an ASSIST line (throttle %, guard %, e-brake,
+  HB softener %). OFF shows the compact card. A transparent top-centre trick
+  popup replaces the inline trick text in the full card. Scoring exposes yaw
+  rate and slip rate for the card.
+- **Driving assists and gearbox (drift\throttle.luau, drift\gearbox.luau):**
+  progressive throttle curve, slope trim, engine-brake softening, stepped nose
+  guard with hysteresis (1.0 / 0.80 / 0.62 / 0.46 / 0.33 / 0.25), downhill
+  handbrake softening (scales fHandBrakeForce down by grade, floor 0.40,
+  restored on release / leave / reset) and slope-aware Smart gear control in
+  the Driftify Auto gearbox.
+- **Installer and docs:** installer locates the LMB v0.9.x package folder
+  (%LOCALAPPDATA%\larp-more-better\packages\driftify\), still detects the
+  older bin\packages and Vodka layouts, backs up and cleans stray misplaced
+  files; the installer scripts are included in the unstable zip; README
+  updated.
+
+### Changed
+
+- Module layout split into scripts\lib\drift\ modules (gearbox.luau,
+  throttle.luau, hud.luau, ui.luau, sliders.luau, upgrades.luau, teleport.luau)
+  to keep the entry script under VISE's 262,144-byte source limit.
+- Mod Shop manifest regenerated (33 parts); Low-Speed Traction and
+  High-Speed Traction no longer carry stale "(WIP)" labels.
+- High-Speed Traction (global tyre multiplier) stacks with Front Grip and
+  Rear Grip (front = global x front, rear = global x rear).
+- Rear Grip tier stages show as +1 / +2 / +3 in the bias slider until a custom
+  slider value overrides them.
+
+### Fixed
+
+- **Crash on the second Drift Kit tier:** the Drift Setup item was re-added
+  with _ADD_MOD_ITEM_TO_VEHICLE on every apply because the slot getter never
+  reports the item; adding it twice corrupted the car and crashed the game
+  (and caused a 0.65-1.2 s apply hitch). It is now added once per car per
+  session (DRIFT_ADDED, cleared on leave / revert / reset).
+- **Crash after applying handling changes (e.g. Rear Grip slider):** the game
+  reallocates the PSIN brake/steer block when it rebuilds handling (the plugin
+  logs "brake block moved"); the cached pointer went stale and later writes
+  landed in freed memory. The block is now resolved fresh from the handling
+  map once per RPC (per-RPC lookup cache) and never reused across frames.
+- **Menu hitches:** 0.6-0.9 s freezes on tier buy / slider move / stock
+  capture and 35-44 ms stutters while driving. Root cause: every memory
+  read/write in the plugin called VirtualQuery (~1-2 ms each under the game),
+  so one apply did ~300 reads. Memory access now uses an SEH-guarded memcpy
+  without VirtualQuery, plus a per-RPC lookup cache (handling map, brake
+  block, transmission) rebuilt every request.
+- **Slider interval 1 was missing** from the choices (now 1/5/10/25/50/100);
+  Rear Grip and Drift Kit step one tick per press.
+- **Installed package location** fixed for LMB v0.9.x (package root moved from
+  bin\ to the LMB root).
+
+### Still WIP (labels retained)
+
+- Drivetrain layout switch (RWD / AWD / FWD) does not change driving behaviour.
+- Reverse timing (Reverse Only / Reverse delay) is not working.
+- Take-Off Acceleration is not working properly.
+- Kerosene drivetrain hand-off is not fully tested.
+
 
 ## 2026-12-30 - v0.3.0 (changes since v0.2)
 

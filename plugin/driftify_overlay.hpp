@@ -448,6 +448,7 @@ enum class CardStyle {
     Drift,
     Speed,
     Notice,
+    Trick,
 };
 
 struct UiHudCard {
@@ -459,12 +460,25 @@ struct UiHudCard {
     // progress < 0 hides the progress bar, 0..1 draws it; tone picks the accent.
     float progress = -1.0f;
     std::wstring tone; // "info" | "ok" | "warn"
+    // Full drift card (drift only, "full": true): slip angle vs target angle,
+    // signed slip (nose vs travel direction, degrees), yaw rate (deg/s),
+    // state 0 = in target / 1 = near limit / 2 = over target, rising = angle
+    // still growing, assist = assist status line.
+    bool full = false;
+    float slip = -1.0f;
+    float target = 38.0f;
+    float ssl = 0.0f;
+    float yaw = 0.0f;
+    int state = 0;
+    int rising = 0;
+    std::wstring assist;
 };
 
 struct UiHudModel {
     UiHudCard drift;
     UiHudCard speed;
     UiHudCard notice;
+    UiHudCard trick;
 };
 
 inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
@@ -486,6 +500,14 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
         }
         card.progress = std::clamp(static_cast<float>(jnum(obj, "progress", -1.0)), -1.0f, 1.0f);
         card.tone = jstr(obj, "tone");
+        card.full = jbool(obj, "full", false);
+        card.slip = static_cast<float>(jnum(obj, "slip", -1.0));
+        card.target = static_cast<float>(jnum(obj, "target", 38.0));
+        card.ssl = static_cast<float>(jnum(obj, "ssl", 0.0));
+        card.yaw = static_cast<float>(jnum(obj, "yaw", 0.0));
+        card.state = static_cast<int>(jnum(obj, "state", 0.0));
+        card.rising = jbool(obj, "rising", false) ? 1 : 0;
+        card.assist = jstr(obj, "assist");
     };
     if (const JVal* d = root.find("drift"))
         parse_card(*d, m.drift);
@@ -493,6 +515,8 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
         parse_card(*s, m.speed);
     if (const JVal* n = root.find("notice"))
         parse_card(*n, m.notice);
+    if (const JVal* t = root.find("trick"))
+        parse_card(*t, m.trick);
     out = std::move(m);
     return true;
 }
@@ -811,12 +835,43 @@ private:
                                  std::max(1.0f, thickness));
     }
 
+    void Line(ID2D1RenderTarget* rt, float x0, float y0, float x1, float y1, float thick, D2D1_COLOR_F c)
+    {
+        brush_->SetColor(c);
+        rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush_.Get(), std::max(1.0f, thick));
+    }
+
+    // Straight arrow (x0,y0) -> (x1,y1) with a V head of the given length.
+    void Arrow(ID2D1RenderTarget* rt, float x0, float y0, float x1, float y1, float thick, float head, D2D1_COLOR_F c)
+    {
+        Line(rt, x0, y0, x1, y1, thick, c);
+        const float dx = x1 - x0;
+        const float dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 0.001f)
+            return;
+        const float ux = dx / len;
+        const float uy = dy / len;
+        const float ca = 0.5f; // half-angle 60 deg
+        const float sa = 0.8660254f;
+        Line(rt, x1, y1, x1 - head * (ux * ca - uy * sa), y1 - head * (ux * sa + uy * ca), thick, c);
+        Line(rt, x1, y1, x1 - head * (ux * ca + uy * sa), y1 - head * (-ux * sa + uy * ca), thick, c);
+    }
+
     // ------------------------------------------------------------------ hud card
 
     void DrawCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a, CardStyle style)
     {
         if (style == CardStyle::Notice) {
             DrawNoticeCard(rt, c, W, H, s, a);
+            return;
+        }
+        if (style == CardStyle::Trick) {
+            DrawTrickCard(rt, c, W, H, s, a);
+            return;
+        }
+        if (style == CardStyle::Drift && c.full) {
+            DrawDriftCard(rt, c, W, H, s, a);
             return;
         }
         const bool speed = style == CardStyle::Speed;
@@ -845,6 +900,139 @@ private:
                  DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xA9B0B9, 0.98f, a));
             y += 16.0f * s;
         }
+    }
+
+    // Full drift card (Options > Full drift HUD ON, 400 x 210 design units):
+    // points, slip-angle bar vs the nose target (green / amber / red zones),
+    // nose-vs-travel arrows with a yaw rotation arc, details and assist line.
+    // Same colour scheme as the rest of the HUD.
+    void DrawDriftCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a)
+    {
+        (void)H;
+        const float r = 8.0f * s;
+        Round(rt, 0, 0, W, H, r, Col(0x0A0C10, 0.84f, a));
+        RoundStroke(rt, 0.5f, 0.5f, W - 1.0f, H - 1.0f, r, 1.0f * s, Col(0xFFFFFF, 0.13f, a));
+        const float pad = 18.0f * s;
+        const float inner_w = W - pad * 2.0f;
+        uint32_t state_rgb = 0x46D39A;
+        const wchar_t* state_txt = L"IN TARGET";
+        if (c.state == 1) {
+            state_rgb = 0xF2B84B;
+            state_txt = L"NEAR LIMIT";
+        } else if (c.state == 2) {
+            state_rgb = 0xF26D6D;
+            state_txt = c.rising ? L"ROTATION" : L"OVER TARGET";
+        }
+        Text(rt, c.title, pad, 10.0f * s, inner_w * 0.5f, 14.0f * s, 11.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x8E96A0, 0.98f, a));
+        if (c.slip >= 0.0f) {
+            const float st_px = 10.5f * s;
+            const float st_w = TextWidth(state_txt, st_px, 700) + 18.0f * s;
+            const float st_x = W - pad - st_w;
+            if (c.state == 2)
+                Round(rt, st_x, 8.0f * s, st_w, 17.0f * s, 8.5f * s, Col(0xF26D6D, 0.94f, a));
+            Text(rt, state_txt, st_x, 8.0f * s, st_w, 17.0f * s, st_px, 700, DWRITE_TEXT_ALIGNMENT_CENTER,
+                 c.state == 2 ? Col(0x0A0C10, 1.0f, a) : Col(state_rgb, 0.98f, a));
+        }
+        Text(rt, c.value, pad, 23.0f * s, inner_w, 30.0f * s, 23.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xF5F6F8, 1.0f, a));
+        if (c.slip >= 0.0f) {
+            const float target = std::clamp(c.target, 5.0f, 80.0f);
+            const float slip = c.slip;
+            const float bar_y = 78.0f * s;
+            const float bar_h = 8.0f * s;
+            const float max_deg = 90.0f;
+            wchar_t lb[48]{};
+            std::swprintf(lb, 48, L"SLIP %.0f\u00B0", static_cast<double>(slip));
+            Text(rt, lb, pad, 55.0f * s, inner_w * 0.6f, 18.0f * s, 14.0f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(state_rgb, 0.98f, a));
+            std::swprintf(lb, 48, L"TARGET %.0f\u00B0", static_cast<double>(target));
+            Text(rt, lb, pad + inner_w * 0.4f, 58.0f * s, inner_w * 0.6f, 15.0f * s, 10.5f * s, 600,
+                 DWRITE_TEXT_ALIGNMENT_TRAILING, Col(0x8E96A0, 0.98f, a));
+            auto xdeg = [&](float d) {
+                return pad + inner_w * std::clamp(d / max_deg, 0.0f, 1.0f);
+            };
+            const float x_t = xdeg(target);
+            const float x_a = xdeg(target + 8.0f);
+            Round(rt, pad, bar_y, inner_w, bar_h, bar_h * 0.5f, Col(0xFFFFFF, 0.10f, a));
+            Round(rt, pad, bar_y, std::max(bar_h, x_t - pad), bar_h, bar_h * 0.5f, Col(0x46D39A, 0.52f, a));
+            Fill(rt, x_t, bar_y, std::max(0.0f, x_a - x_t), bar_h, Col(0xF2B84B, 0.55f, a));
+            Fill(rt, x_a, bar_y, std::max(0.0f, pad + inner_w - x_a), bar_h, Col(0xF26D6D, 0.48f, a));
+            Fill(rt, x_t - 1.0f * s, bar_y - 3.5f * s, 2.0f * s, bar_h + 7.0f * s, Col(0xF5F6F8, 0.85f, a));
+            const float xm = xdeg(slip);
+            Round(rt, xm - 2.5f * s, bar_y - 4.5f * s, 5.0f * s, bar_h + 9.0f * s, 2.5f * s,
+                  Col(0xF5F6F8, 1.0f, a));
+        }
+        // Nose-vs-travel diagram: white = where the nose points, blue = where
+        // the car is actually going (rotated by the signed slip), amber arc =
+        // which way the nose is rotating (yaw).
+        {
+            const float cx = pad + 34.0f * s;
+            const float cy = 134.0f * s;
+            const float rad = 27.0f * s;
+            RoundStroke(rt, cx - rad - 4.0f * s, cy - rad - 4.0f * s, (rad + 4.0f * s) * 2.0f,
+                        (rad + 4.0f * s) * 2.0f, rad + 4.0f * s, 1.0f * s, Col(0xFFFFFF, 0.12f, a));
+            Arrow(rt, cx, cy, cx, cy - 21.0f * s, 3.0f * s, 7.5f * s, Col(0xF5F6F8, 0.98f, a));
+            const float ang = c.ssl * 3.14159265f / 180.0f;
+            Arrow(rt, cx, cy, cx - std::sin(ang) * 19.0f * s, cy - std::cos(ang) * 19.0f * s, 2.5f * s, 6.5f * s,
+                  Col(0x5AA7FF, 0.98f, a));
+            if (std::fabs(c.yaw) >= 8.0f) {
+                const float rr = rad + 2.0f * s;
+                const float a0 = c.yaw > 0.0f ? 0.7f : -0.7f;
+                const float a1 = -a0;
+                float px = cx + std::sin(a0) * rr;
+                float py = cy - std::cos(a0) * rr;
+                for (int i = 1; i <= 10; ++i) {
+                    const float t = a0 + (a1 - a0) * (static_cast<float>(i) / 10.0f);
+                    const float qx = cx + std::sin(t) * rr;
+                    const float qy = cy - std::cos(t) * rr;
+                    Line(rt, px, py, qx, qy, 2.5f * s, Col(0xF2B84B, 0.95f, a));
+                    px = qx;
+                    py = qy;
+                }
+                const float sd = c.yaw > 0.0f ? -1.0f : 1.0f;
+                Arrow(rt, px, py, px + sd * std::cos(a1) * 6.0f * s, py + sd * std::sin(a1) * 6.0f * s, 2.5f * s,
+                      5.5f * s, Col(0xF2B84B, 0.95f, a));
+            }
+            float dy = 100.0f * s;
+            const float tx = pad + 80.0f * s;
+            for (const auto& ln : c.lines) {
+                if (ln.empty())
+                    continue;
+                if (dy > 150.0f * s)
+                    break;
+                Text(rt, ln, tx, dy, inner_w - 80.0f * s, 15.0f * s, 12.0f * s, 400,
+                     DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xA9B0B9, 0.98f, a));
+                dy += 15.5f * s;
+            }
+        }
+        if (!c.assist.empty()) {
+            Fill(rt, pad, 177.0f * s, inner_w, 1.0f * s, Col(0xFFFFFF, 0.08f, a));
+            Text(rt, c.assist, pad, 182.0f * s, inner_w, 16.0f * s, 11.5f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x5AA7FF, 0.95f, a));
+        }
+    }
+
+    // Trick popup at the top-centre (below the compass): big bold text only
+    // with a soft shadow, no box, so it never covers the road.
+    void DrawTrickCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a)
+    {
+        (void)H;
+        if (c.value.empty())
+            return;
+        const float off = 1.6f * s;
+        const D2D1_COLOR_F sh = Col(0x000000, 0.55f, a);
+        const std::wstring eyebrow = c.title.empty() ? L"TRICK" : c.title;
+        const float ex_px = 11.5f * s;
+        const float val_px = 30.0f * s;
+        Text(rt, eyebrow, off, off, W, 14.0f * s, ex_px, 700, DWRITE_TEXT_ALIGNMENT_CENTER, sh);
+        Text(rt, eyebrow, 0.0f, 0.0f, W, 14.0f * s, ex_px, 700, DWRITE_TEXT_ALIGNMENT_CENTER,
+             Col(0xF2B84B, 0.98f, a));
+        Text(rt, c.value, off, 15.0f * s + off, W, 44.0f * s, val_px, 800, DWRITE_TEXT_ALIGNMENT_CENTER, sh);
+        Text(rt, c.value, 0.0f, 15.0f * s, W, 44.0f * s, val_px, 800, DWRITE_TEXT_ALIGNMENT_CENTER,
+             Col(0xF5F6F8, 1.0f, a));
+        const float tw = std::min(TextWidth(c.value, val_px, 800) + 30.0f * s, W - 40.0f * s);
+        Round(rt, (W - tw) * 0.5f, 61.0f * s, tw, 2.5f * s, 1.25f * s, Col(0xF2B84B, 0.90f, a));
     }
 
     // Startup / update notice: a wider card with a coloured accent rail, an
@@ -1812,10 +2000,15 @@ private:
             s.push_back('|');
             s += utf8_from_wide(ln);
         }
-        char tail[64]{};
-        std::snprintf(tail, sizeof(tail), "|%.3f|", static_cast<double>(c.progress));
+        char tail[160]{};
+        std::snprintf(tail, sizeof(tail), "|%.3f|%d|%.1f|%.1f|%.1f|%.1f|%d|%d|",
+                      static_cast<double>(c.progress), c.full ? 1 : 0, static_cast<double>(c.slip),
+                      static_cast<double>(c.target), static_cast<double>(c.ssl), static_cast<double>(c.yaw),
+                      c.state, c.rising);
         s += tail;
         s += utf8_from_wide(c.tone);
+        s.push_back('|');
+        s += utf8_from_wide(c.assist);
         return s;
     }
 
@@ -1942,6 +2135,8 @@ private:
             return "speed";
         case CardStyle::Notice:
             return "notice";
+        case CardStyle::Trick:
+            return "trick";
         case CardStyle::Drift:
         default:
             return "drift";
@@ -1954,14 +2149,16 @@ private:
         if (!renderer_.Init())
             return;
         UiHudModel incoming;
-        Pane drift, speed, notice;
+        Pane drift, speed, notice, trick;
         drift.id = 0;
         drift.style = CardStyle::Drift;
         speed.id = 1;
         speed.style = CardStyle::Speed;
         notice.id = 2;
         notice.style = CardStyle::Notice;
-        Pane* const all_panes[3] = {&drift, &speed, &notice};
+        trick.id = 3;
+        trick.style = CardStyle::Trick;
+        Pane* const all_panes[4] = {&drift, &speed, &notice, &trick};
         bool have_last_active = false;
         bool last_active = false;
         uint64_t active_since = 0; // when the game last (re)gained the foreground
@@ -1976,8 +2173,8 @@ private:
                 if (has_incoming_) {
                     incoming = std::move(incoming_);
                     has_incoming_ = false;
-                    const UiHudCard* cards[3] = {&incoming.drift, &incoming.speed, &incoming.notice};
-                    for (int i = 0; i < 3; ++i) {
+                    const UiHudCard* cards[4] = {&incoming.drift, &incoming.speed, &incoming.notice, &incoming.trick};
+                    for (int i = 0; i < 4; ++i) {
                         const std::string sig = CardSig(*cards[i]);
                         if (sig != all_panes[i]->sig) {
                             all_panes[i]->sig = sig;
@@ -2010,8 +2207,9 @@ private:
             const bool drift_vis = settled && drift.model.visible;
             const bool speed_vis = settled && speed.model.visible;
             const bool notice_vis = settled && notice.model.visible;
+            const bool trick_vis = settled && trick.model.visible;
 
-            if (!drift_vis && !speed_vis && !notice_vis) {
+            if (!drift_vis && !speed_vis && !notice_vis && !trick_vis) {
                 for (Pane* p : all_panes)
                     if (p->shown)
                         ShowWindow(p->hwnd, SW_HIDE), p->shown = false;
@@ -2057,8 +2255,9 @@ private:
                 }
             };
 
-            const UINT drift_w = static_cast<UINT>(std::lround(380.0f * s));
-            const UINT drift_h = static_cast<UINT>(std::lround(150.0f * s));
+            const bool drift_full = drift.model.full;
+            const UINT drift_w = static_cast<UINT>(std::lround((drift_full ? 400.0f : 380.0f) * s));
+            const UINT drift_h = static_cast<UINT>(std::lround((drift_full ? 210.0f : 150.0f) * s));
             const POINT drift_pos{static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(drift_w)),
                                   static_cast<LONG>(gw.origin.y + std::lround(margin))};
             render_pane(drift, drift.model, drift_w, drift_h, drift_pos);
@@ -2080,6 +2279,17 @@ private:
             const POINT notice_pos{notice_x, static_cast<LONG>(gw.origin.y + std::lround(margin))};
             render_pane(notice, notice.model, notice_w, notice_h, notice_pos);
 
+            // Trick popup: top-centre, below the top-screen compass. Text only
+            // (transparent background) so it does not cover the road.
+            const UINT trick_w = static_cast<UINT>(std::lround(560.0f * s));
+            const UINT trick_h = static_cast<UINT>(std::lround(70.0f * s));
+            LONG trick_x = static_cast<LONG>(gw.origin.x) +
+                           (static_cast<LONG>(gw.size.cx) - static_cast<LONG>(trick_w)) / 2;
+            if (trick_x < min_notice_x)
+                trick_x = min_notice_x;
+            const POINT trick_pos{trick_x, static_cast<LONG>(gw.origin.y + std::lround(96.0f * s))};
+            render_pane(trick, trick.model, trick_w, trick_h, trick_pos);
+
             // Fast topmost re-assert for a short burst after the game regains
             // the foreground, then once a second while the cards stay visible.
             const uint64_t topmost_every =
@@ -2100,6 +2310,7 @@ private:
         ClosePane(drift);
         ClosePane(speed);
         ClosePane(notice);
+        ClosePane(trick);
         CoUninitialize();
     }
 

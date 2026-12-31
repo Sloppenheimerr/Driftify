@@ -1,9 +1,9 @@
-# Driftify — source
+﻿# Driftify â€” source
 
 Discord: PimpinOverSimpin
 
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
-(Vodka Continued / LMB - LarpMoreBetter). Version **0.3.0**.
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.4.0**.
 
 Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small
 native helper plugin (`driftify-core.asi`). It does **not** patch
@@ -18,18 +18,18 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, loaded with `require("@/driftify_scoring")`), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
 | `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
 | `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
 | `third_party\vise\include\vise.h` | VISE public C ABI header (needed to build the plugin) |
 | `third_party\vise\LICENSE` | VISE MIT license text |
-| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (24 parts) byte-for-byte |
+| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (33 parts) byte-for-byte |
 | `tools\build_unstable.ps1` | Builds the plugin and packages the share layout (incl. `scripts\lib\**`) as `dist\Driftify-Mod-unstable.zip` (used by the GitHub workflow) |
 | `tools\build_release.ps1` | Builds the release share package `dist\Driftify-Mod.zip` (attached to GitHub releases) |
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
-| `CHANGELOG.md` | v0.3.0 lists only the differences from v0.2; older history follows below |
+| `CHANGELOG.md` | v0.4.0 lists only the differences from v0.3; older history follows below |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
 
 The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
@@ -45,10 +45,53 @@ folder.
 
 ---
 
+## Install
+
+Driftify is a VISE **package**: the folder `packages\driftify\` goes inside the
+VISE root (the folder that contains `vise_core.dll`, `scripts\` and `plugins\`).
+Never unpack the files loose into the VISE root â€” a loose `scripts\driftify.luau`
+cannot load its modules (`require() package modules are only available inside a
+package`) and a loose `plugins\driftify-core.asi` is loaded twice.
+
+| Host | VISE root | Package path |
+|---|---|---|
+| Vodka Continued | `%LOCALAPPDATA%\vodka-continued` | `%LOCALAPPDATA%\vodka-continued\packages\driftify\` |
+| LMB v0.9.x (current) | `%LOCALAPPDATA%\larp-more-better` | `%LOCALAPPDATA%\larp-more-better\packages\driftify\` |
+| LMB v0.8.x and older | `%LOCALAPPDATA%\larp-more-better\bin` | `%LOCALAPPDATA%\larp-more-better\bin\packages\driftify\` |
+
+**Easiest:** extract the zip and run `Install-Driftify.bat` (it finds the VISE
+root itself, installs into `packages\driftify\` and moves any loose Driftify
+files to a `_driftify_backup_<time>` folder).
+
+**Manual:** copy the zip's `files\packages\driftify\` folder into
+`<VISE root>\packages\driftify\`. The folder must contain:
+
+```
+packages\driftify\
+  vise.mod.json
+  modshop\driftify.modshop.json
+  plugins\driftify-core.asi
+  scripts\driftify.luau
+  scripts\lib\driftify_scoring.luau
+  scripts\lib\drift\gearbox.luau
+  scripts\lib\drift\throttle.luau
+  scripts\lib\drift\hud.luau
+  scripts\lib\drift\ui.luau
+  scripts\lib\drift\sliders.luau
+  scripts\lib\drift\upgrades.luau
+  scripts\lib\drift\teleport.luau
+```
+
+VISE 1.2.x must already be installed (LMB: Install VISE on the launcher).
+Restart the game, wait for VISE to load, then press F5 (or LB + D-Pad Right) to
+open Driftify.
+
+---
+
 ## How it works
 
 - `scripts\driftify.luau` is the mod logic: the Direct2D side-menu model and
-  navigation (main F5 page: Drift / Handling / Stats / Club; separate Tune page:
+  navigation (main F5 page: Drift / Handling / Stats / Club / Teleport; separate Tune page:
   Sliders / Prices; submenus, numeric price keypad), per-car tiers keyed by
   `<model>|<plate>`, mod-shop labels and price sync, the drivetrain controller
   and the speedometer HUD.
@@ -56,13 +99,13 @@ folder.
   (`plugin\driftify_overlay.hpp`): the script sends the current screen as a
   view-model on the `driftify:ui` host event and the plugin draws a compact
   click-through side panel (left edge, modern GTA IV style) in its own layered
-  window owned by the game window — no Present hook and no `ui_kit` page
+  window owned by the game window â€” no Present hook and no `ui_kit` page
   rendering. The **drift combo meter, speedometer and startup/update notice
   cards are Direct2D too** (drawn by the same renderer from the `driftify:hud`
   view-model), and the script no longer requires `ui_kit` at all.
 - **Startup loading report:** the first tick shows a click-through top-centre
-  card with a progress bar: saved settings → Driftify Core connection → Mod Shop
-  labels → Mod Shop page. It then turns green and shows **"Driftify Loaded"**
+  card with a progress bar: saved settings â†’ Driftify Core connection â†’ Mod Shop
+  labels â†’ Mod Shop page. It then turns green and shows **"Driftify Loaded"**
   with **"Press F5 or LB+Right"** (or the current rebind) for 4.5 seconds. The
   report pauses while the F5 menu is open.
 - **Update notification:** once per session, after the loaded message, the
@@ -73,17 +116,41 @@ folder.
   versions, and points at the GitHub releases page for 12 seconds. Offline or
   failed checks stay silent; equal/older releases show nothing.
 - **Tune page (F6 or LB + D-Pad Left by default):** a separate Direct2D page
-  with **Sliders** and **Prices** tabs: the old Prices tab moved off the main
-  F5 page, and the Sliders tab has continuous per-car sliders for every upgrade
-  where one applies - Drift Kit stage 0-3, Engine Power x0.50-5.00, Low-Speed
-  Traction x0.00-1.00, High-Speed Traction x1.00-2.50, Take-Off Acceleration
-  x1.00-2.00, Top Speed +0-50%, Brake Force x1.00-2.50 and Reinforced Chassis
-  deformation x0.10-1.00. Sliders show the car's tier value until moved; moving
-  one saves a per-car override that replaces that upgrade's tier value (matching
-  the tier value again clears the override). **Reset sliders to tiers** clears
-  all overrides on the current car (two-step confirm), and **Reset car to stock**
-  clears them too. The tune shortcut is rebindable in Options and is kept
-  distinct from the main menu shortcut (F5 / LB + D-Pad Right).
+  with **Sliders** and **Prices** tabs. Sliders cover every upgrade per car:
+  Drift Kit stage 0-3, Engine Power x0.10-20.00, Low-Speed Traction x0-1000
+  (stock = 1.00), High-Speed Traction x0-2000, Front Grip x0-2000, Rear Grip
+  bias -3..+3 (x0.50-1.75), Take-Off Acceleration, Top Speed +0-100%, Brake
+  Force, Handbrake Force and Reinforced Chassis deformation x0-10. Absolute
+  sliders run to the plugin field limits; multiplier sliders top out at the
+  per-car ceiling (the value that hits the field max). **Slider interval** (top
+  row, 1 / 5 / 10 / 25 / 50 / 100) sets how many steps one left/right press
+  moves on big-range sliders; small ladders (Rear Grip, Drift Kit) always move
+  one tick per press. Accept on a slider opens a numeric keypad (decimal, and
+  minus where the range allows). Sliders show the car's tier value until moved;
+  moving one saves a per-car override (matching the tier value again clears it).
+  **Reset sliders to tiers** clears overrides on the current car (two-step
+  confirm), and **Reset car to stock** clears them too. The tune shortcut is
+  rebindable in Options and stays distinct from the main menu shortcut.
+- **Teleport tab (F5 > Teleport, `scripts\lib\drift\teleport.luau`):** self-contained,
+  no other mod required. Lists 7 **built-in drift spots** (Gelhorn Drag Parking
+  Lot, VCIA Loops, Panos Plaza Lot, Go-Kart Track, Mnt Kal Downhill Turns,
+  Gelhorn RW Access Roads, Millport Dock) and up to 16 **custom spots** (Save
+  current spot..., rename/delete in each spot's submenu). **Set checkpoint / Return to checkpoint** save and warp back
+  to your current position; both have **bindable keys, default Unbound** (pick
+  the key in the row, press a key to bind, 8 s timeout; keys already used by the
+  menu/tune/shift shortcuts are rejected). Warps use the streaming-collision
+  flow (`LOAD_SCENE_START_SPHERE`, `SET_FOCUS_POS_AND_VEL`,
+  `REQUEST_COLLISION_AT_COORD`, `SET_ENTITY_COORDS_NO_OFFSET`,
+  `SET_VEHICLE_ON_GROUND_PROPERLY`); heading is radians. Works in a vehicle or
+  on foot; positions are clamped to the Leonida map bounds.
+- **Full drift HUD + trick popup + driving assists:** Options > **Full drift HUD**
+  (ON by default) shows the full drift card - state pill (IN TARGET / NEAR
+  LIMIT / ROTATION), slip-vs-target bar 0-90 deg with green/amber/red zones,
+  nose-vs-travel arrows + yaw arc and the ASSIST line; OFF uses the compact
+  card. A transparent top-centre popup shows the current trick name. Assists
+  (all optional in Options): progressive throttle, slope trim, engine-brake
+  softening, stepped nose guard with hysteresis, downhill handbrake softening
+  (HB SOFT), and slope-aware Smart gear control in the Driftify Auto gearbox.
 - **Drift scoring & Club:** every 20 Hz sample produces a smoothed **slide
   quality** (0-1) from slip angle, speed, driver intent (throttle / handbrake /
   feint, 0.30 s intent grace) and steering (0.30 s grace), with a small penalty
@@ -113,14 +180,18 @@ folder.
   Trick bonuses toggle. Changes apply on the next sample and are saved in
   `driftify_scoring_v1`.
 - Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
-  **Engine Power** (×1.4/1.9/2.5), **Take-Off Acceleration (WIP)** (final drive
-  ×1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier — same
-  top speed, more wheel torque; leaves the gearbox on Stock Auto; marked WIP —
-  not working properly at the moment), **Top Speed**
-  (+8/16/25% plus max flat vel ×1.08/1.18/1.30), **Brake Force** (`fBrakeForce`
-  ×1.15/1.30/1.50), **Reinforced Chassis** (`fDeformationScale`
-  ×0.75/0.50/0.25), plus the Traction submenu **Low-Speed Traction** and
-  **High-Speed Traction** (working; no longer WIP).
+  **Engine Power** (x1.4/1.9/2.5), **Take-Off Acceleration (WIP)** (final drive
+  x1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier - same
+  top speed, more wheel torque; leaves the gearbox on Stock Auto; marked WIP -
+  not working properly at the moment), **Top Speed** (+8/16/25% plus max flat
+  vel x1.096/1.192/1.30), **Brake Force** (`fBrakeForce` x1.15/1.30/1.50),
+  **Handbrake Force** (`fHandBrakeForce` x1.25/1.60/2.00), **Reinforced Chassis**
+  (`fDeformationScale` x0.75/0.50/0.25). Traction submenu: **Low-Speed Traction**
+  (launch wheelspin x0.50/0.20/0), **High-Speed Traction** (all tyres
+  x1.40/1.5625/1.75), **Front Grip** (front-axle tyres x1.20/1.45/1.75) and
+  **Rear Grip** (rear-axle tyres x1.20/1.45/1.75; its slider is the signed bias
+  -3..+3: x0.50/0.65/0.80/1.00/1.20/1.45/1.75). All tyre fields work through the
+  same stock capture / apply / revert pipeline, so Reset car to stock restores them.
 - Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item.
   **T2** adds the game's reduce-grip flag (`SET_VEHICLE_REDUCE_GRIP`, lower
   grip). **T3** keeps reduce-grip and adds the 1.2x engine power tune. Drift
@@ -130,45 +201,41 @@ folder.
   Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads (custom
   drivetrain modes tested working). **Reverse Only** is a one-time purchasable
   unlock (default $5,000, editable on the Prices tab) that reveals an ON/OFF
-  toggle and a **Reverse delay** slider (0.00-1.00 s, default 0.00) — marked
+  toggle and a **Reverse delay** slider (0.00-1.00 s, default 0.00) â€” marked
   **WIP**: reverse timing is not working at the moment. ON pins the game's own
   gear range to reverse (index 0) while the brake/reverse input is held and
   restores the stock range on release; a stale reverse-only lock is restored by
   a tick self-heal and the **Reset gearbox range** row (also restarts a stalled
   engine).
-- **WIP labels in the menus (v0.3.0):** **Drivetrain (WIP)** — switching
+- **WIP labels in the menus (v0.4.0):** **Drivetrain (WIP)** â€” switching
   drivetrains does not work at the moment; **Reverse delay / Reverse Only
-  (WIP)** — reverse timing not working at the moment; **Take-Off Acceleration
-  (WIP)** — not working properly at the moment; **Kerosene drivetrain (WIP)** —
+  (WIP)** â€” reverse timing not working at the moment; **Take-Off Acceleration
+  (WIP)** â€” not working properly at the moment; **Kerosene drivetrain (WIP)** â€”
   hand-off not fully tested yet. Low-Speed Traction and High-Speed Traction are
   no longer WIP (working).
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.
 - `driftify-core.asi` RPC ops:
-  - `get` `{h, f}` → `{ok, v, r, a, b}` — read a handling field (brake/steer
+  - `get` `{h, f}` â†’ `{ok, v, r, a, b}` â€” read a handling field (brake/steer
     block, C01/C10/C0C/C11/C12/C16/C2E components, gearbox final drive).
-  - `set` `{h, f, v}` → `{ok}` — write a field; first `handling_data` write
+  - `set` `{h, f, v}` â†’ `{ok}` â€” write a field; first `handling_data` write
     clones the shared `CHandlingData` (`C10+0x18`, 0xF8 bytes) for that car;
     `fGravity` writes are refused.
-  - `get_many` `{h, fs}` → `{ok, vs}` — one RPC reads a comma-separated list
+  - `get_many` `{h, fs}` â†’ `{ok, vs}` â€” one RPC reads a comma-separated list
     of field hashes (used by stock capture and the profile apply prefetch).
-  - `set_many` `{h, fs, vs}` → `{ok, vs}` — one RPC writes a comma-separated
+  - `set_many` `{h, fs, vs}` â†’ `{ok, vs}` â€” one RPC writes a comma-separated
     list of field hashes with values and returns the readback values.
-  - `get_many` `{h, fs}` → `{ok, vs}` — one RPC reads a comma-separated list
-    of field hashes (used by stock capture and the profile apply prefetch).
-  - `set_many` `{h, fs, vs}` → `{ok, vs}` — one RPC writes a comma-separated
-    list of field hashes with values and returns the readback values.
-  - `raw` `{h, o}` / `braw` `{h, o}` → read-only f32 probes (`CHandlingData`
-    0x000–0x1000 / brake block 0x000–0x210).
-  - `gear` `{h}` → `{g, c}` current gear + gear count; `ratio` `{h, g}` → gear
+  - `raw` `{h, o}` / `braw` `{h, o}` â†’ read-only f32 probes (`CHandlingData`
+    0x000â€“0x1000 / brake block 0x000â€“0x210).
+  - `gear` `{h}` â†’ `{g, c}` current gear + gear count; `ratio` `{h, g}` â†’ gear
     ratio table entry.
-  - `kero` → `{p, e}` Kerosene (ViceHook plugin) drivetrain state: `p=1` when
+  - `kero` â†’ `{p, e}` Kerosene (ViceHook plugin) drivetrain state: `p=1` when
     `<data>\plugins\Kerosene\drivetrain.ini` exists (found walking up from the
     plugin's own folder, or the `DRIFTIFY_KERO_INI` override path) and `e=1`
     when it says `enabled=1`. Driftify polls it at 1 Hz and pauses its custom
     drivetrain while Kerosene's Drivetrain & Sound is active.
-  - `ping` → plugin version.
+  - `ping` â†’ plugin version.
 - The plugin verifies the game image prologues/RVAs for build 1.0.2.1 at bind
   and calls the game's own resolver/map functions only inside SEH guards.
   If the image does not match, it logs a bind error and all RPCs answer `ok:0`
@@ -186,8 +253,8 @@ folder.
 - **Top Speed:** `MODIFY_VEHICLE_TOP_SPEED` sets `C01+0x460` (pct). The
   physics update sets the max-speed factor `C10+0x8C = 1 + pct/100` and divides
   the final drive `C10+0x88` by it. The script writes the final drive as
-  `(stock × Take-Off) ÷ live max-speed factor` and a tick watcher keeps
-  `stored final drive × max-speed factor == stock × Take-Off`.
+  `(stock Ã— Take-Off) Ã· live max-speed factor` and a tick watcher keeps
+  `stored final drive Ã— max-speed factor == stock Ã— Take-Off`.
 
 ---
 
@@ -250,14 +317,15 @@ powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
 ```
 
 The release zip is attached as the `Driftify-Mod.zip` asset of the named GitHub
-release (`v0.3` for version 0.3.0).
+release (`v0.4` for version 0.4.0).
 
 ---
 
 ## Updating the installed mod / distribution
 
 - Installed package: `%LOCALAPPDATA%\vodka-continued\packages\driftify\`
-  (`%LOCALAPPDATA%\larp-more-better\bin\packages\driftify\` in LMB).
+  (`%LOCALAPPDATA%\larp-more-better\packages\driftify\` in LMB v0.9.x, or
+  `%LOCALAPPDATA%\larp-more-better\bin\packages\driftify\` in LMB v0.8.x and older).
   - `scripts\driftify.luau` and `scripts\lib\*.luau` hot-reload when saved.
   - `plugins\driftify-core.asi`, `vise.mod.json` and `modshop\driftify.modshop.json`
     changes take effect on the next game start.
@@ -267,27 +335,24 @@ release (`v0.3` for version 0.3.0).
 - **Release versions drive the update notice:** bump `version` in
   `mod\packages\driftify\vise.mod.json` when publishing a release. The script
   sends that version with the `update_check` RPC; the latest non-prerelease
-  GitHub release tag (for example `v0.3.0`) is compared numerically against it.
+  GitHub release tag (for example `v0.4.0`) is compared numerically against it.
   The `unstable` rolling pre-release is ignored so unstable users are not
   nagged. For local testing, set `DRIFTIFY_UPDATE_URL` to an `http(s)` URL that
-  returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) — this
+  returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) â€” this
   overrides only the request URL and is read once when the check starts.
-- Uninstall from a machine: delete
-  `%LOCALAPPDATA%\vodka-continued\packages\driftify\` (and
-  `scripts\.data\driftify.json` to drop saved tiers). `vise_core.dll` is the
-  stock VISE core and stays.
+- Uninstall from a machine: delete `packages\driftify\` inside the VISE root
+  (`%LOCALAPPDATA%\vodka-continued\packages\driftify\`, or
+  `%LOCALAPPDATA%\larp-more-better\packages\driftify\` / `...\bin\packages\driftify\`
+  in LMB), and `scripts\.data\driftify.json` under the same root to drop saved
+  tiers. `vise_core.dll` is the stock VISE core and stays.
 
 ---
 
 ## Known issues
 
-- **Drift score HUD card readability:** the live combo card works but is hard
-  to read — the trick flash (third line, shown for 1.8 s after a trick) and the
-  distance multiplier (folded into "Dist x1.5") are easy to miss. A readability
-  rework is planned for a later release.
 - **Mod shop prices:** Driftify's price sync with the Mod Shop page is not fully
   reliable yet. Rows can show "Out of Stock" or a stale price; workaround:
-  select the item and press BUY / Enter / pad A — Driftify's script intercepts
+  select the item and press BUY / Enter / pad A â€” Driftify's script intercepts
   the purchase, charges the Driftify wallet at the F5 price and applies the
   tier.
 - **Drivetrain (WIP):** switching RWD / AWD / FWD writes `fDriveBiasFront` /
@@ -297,7 +362,7 @@ release (`v0.3` for version 0.3.0).
 - **Reverse timing (WIP):** Reverse Only / Reverse delay is not working at the
   moment; marked WIP in the menu. A stale reverse-only gearbox lock can be
   cleared from F5 > Transmission > **Reset gearbox range**.
-- **Take-Off Acceleration (WIP):** marked WIP in the menu — not working
+- **Take-Off Acceleration (WIP):** marked WIP in the menu â€” not working
   properly at the moment.
 - **Kerosene drivetrain hand-off (WIP):** not fully tested yet.
 
@@ -306,9 +371,9 @@ release (`v0.3` for version 0.3.0).
 ## License and credits
 
 - Driftify's own files (script, plugin, manifest, tools, docs) are MIT
-  licensed — see `LICENSE`.
+  licensed â€” see `LICENSE`.
 - `plugin\driftify_core.cpp` adapts field hashes/offsets and memory helpers from
-  VISE core (`vehicle_handling_natives.cpp`, MIT) — see `NOTICE.md`.
+  VISE core (`vehicle_handling_natives.cpp`, MIT) â€” see `NOTICE.md`.
 - `third_party\vise\include\vise.h` is the unmodified VISE public C ABI header.
 - Game offsets/RVAs are specific to **GTA VI 1.0.2.1**
   (`game_scarlett_master.exe`). Other game builds will fail the plugin's

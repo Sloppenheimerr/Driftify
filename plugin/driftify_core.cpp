@@ -281,30 +281,12 @@ void log_line(vise_log_level_t level, const std::string& text) noexcept
 }
 
 // ---------------------------------------------------------------------------
-// Guarded memory access (VirtualQuery range check + SEH-guarded memcpy).
+// Guarded memory access (SEH-guarded memcpy, no VirtualQuery on the hot path).
+// The old per-read VirtualQuery walk cost ~1-2 ms per access in the game
+// process, which added up to 0.6-0.8 s hitches per apply/stats refresh. A
+// SEH-guarded memcpy is nearly free for valid addresses and still fails safely
+// for unmapped / no-access / read-only (when writing) pages.
 // ---------------------------------------------------------------------------
-
-bool range_has_protection(uintptr_t addr, std::size_t size, DWORD required_mask) noexcept
-{
-    if (addr < kMinValidPtr || size == 0u || addr > (std::numeric_limits<uintptr_t>::max)() - size)
-        return false;
-    uintptr_t cursor = addr;
-    const uintptr_t end = addr + size;
-    while (cursor < end) {
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (!::VirtualQuery(reinterpret_cast<const void*>(cursor), &mbi, sizeof(mbi)))
-            return false;
-        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0u ||
-            (mbi.Protect & required_mask) == 0u) {
-            return false;
-        }
-        const uintptr_t region_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-        if (region_end <= cursor)
-            return false;
-        cursor = region_end;
-    }
-    return true;
-}
 
 struct MemcpyArgs {
     void* dst;
@@ -324,12 +306,8 @@ bool guarded_memcpy(MemcpyArgs* args) noexcept
 
 bool read_bytes(uintptr_t addr, void* dst, std::size_t size) noexcept
 {
-    if (addr < kMinValidPtr || dst == nullptr || size == 0u)
-        return false;
-    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
-                                PAGE_EXECUTE_WRITECOPY;
-    if (!range_has_protection(addr, size, kReadMask))
+    if (addr < kMinValidPtr || dst == nullptr || size == 0u ||
+        addr > (std::numeric_limits<uintptr_t>::max)() - size)
         return false;
     MemcpyArgs args{dst, reinterpret_cast<const void*>(addr), size};
     return guarded_memcpy(&args);
@@ -337,11 +315,8 @@ bool read_bytes(uintptr_t addr, void* dst, std::size_t size) noexcept
 
 bool write_bytes(uintptr_t addr, const void* src, std::size_t size) noexcept
 {
-    if (addr < kMinValidPtr || src == nullptr || size == 0u)
-        return false;
-    constexpr DWORD kWriteMask =
-        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    if (!range_has_protection(addr, size, kWriteMask))
+    if (addr < kMinValidPtr || src == nullptr || size == 0u ||
+        addr > (std::numeric_limits<uintptr_t>::max)() - size)
         return false;
     MemcpyArgs args{reinterpret_cast<void*>(addr), src, size};
     return guarded_memcpy(&args);
@@ -478,8 +453,19 @@ uint32_t handling_map_hash(uint32_t key) noexcept
     return key;
 }
 
+// Per-RPC resolution cache. Rebuilt for every request: the handling map and
+// brake/steer block are looked up fresh once per RPC (never reused across
+// frames, because the game moves the block when handling is rebuilt) and then
+// reused for the remaining fields of that same get_many / set_many.
+struct RpcLookup {
+    bool brake_ready = false;
+    uintptr_t brake_block = 0;
+    bool tx_ready = false;
+    uintptr_t tx = 0;
+};
+
 // Brake/steer handling block (PSIN class 0xEDF48412) from the car's handling map.
-uintptr_t find_brake_steer_block(uintptr_t veh_ptr) noexcept
+uintptr_t resolve_brake_steer_block_live(uintptr_t veh_ptr) noexcept
 {
     if (!g_state.handling_map || veh_ptr < kMinValidPtr ||
         g_state.brake_class_global_addr < kMinValidPtr ||
@@ -489,15 +475,17 @@ uintptr_t find_brake_steer_block(uintptr_t veh_ptr) noexcept
     uint32_t entity_id = 0u;
     if (!read_val(veh_ptr + kEcsHandleOffset, entity_id))
         return 0u;
-    // The brake/steer block is stable for a vehicle instance. Cache it so a
-    // batched get_many/set_many over many brake-block fields (and repeated
-    // stats refreshes) does the hash-table walk once instead of per field.
-    // Key by (veh_ptr, ecs entity id) so a reused vehicle address misses.
+    // Resolve from the live handling map on every lookup instead of trusting a
+    // cached pointer: the PSIN brake/steer block can be reallocated when the
+    // game rebuilds a car's handling (mod items / handling refresh), and a
+    // stale pointer would write into freed memory. Keep the last block only to
+    // log when it moved.
+    uintptr_t prev = 0u;
     {
         std::lock_guard<std::mutex> guard(g_state.mu);
         const auto it = g_state.brake_blocks.find(veh_ptr);
         if (it != g_state.brake_blocks.end() && it->second.first == entity_id)
-            return it->second.second;
+            prev = it->second.second;
     }
     EntityCompCall call{g_state.handling_map, entity_id, 0u};
     if (!guarded_entity_comp(&call)) {
@@ -552,6 +540,18 @@ uintptr_t find_brake_steer_block(uintptr_t veh_ptr) noexcept
                 vtable != g_state.brake_vtable_addr) {
                 return 0u;
             }
+            if (prev != 0u && prev != block) {
+                static std::atomic<int> moved_logs{0};
+                if (moved_logs.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    char lb[160]{};
+                    std::snprintf(lb, sizeof(lb),
+                                  "driftify-core: brake block moved for 0x%llX (old 0x%llX, new 0x%llX)",
+                                  static_cast<unsigned long long>(veh_ptr),
+                                  static_cast<unsigned long long>(prev),
+                                  static_cast<unsigned long long>(block));
+                    log_line(VISE_LOG_INFO, lb);
+                }
+            }
             {
                 std::lock_guard<std::mutex> guard(g_state.mu);
                 g_state.brake_blocks[veh_ptr] = std::make_pair(entity_id, block);
@@ -562,6 +562,18 @@ uintptr_t find_brake_steer_block(uintptr_t veh_ptr) noexcept
             return 0u;
     }
     return 0u;
+}
+
+uintptr_t find_brake_steer_block(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexcept
+{
+    if (lk != nullptr && lk->brake_ready)
+        return lk->brake_block;
+    const uintptr_t block = resolve_brake_steer_block_live(veh_ptr);
+    if (lk != nullptr) {
+        lk->brake_ready = true;
+        lk->brake_block = block;
+    }
+    return block;
 }
 
 uintptr_t ensure_unique_handling_clone(uintptr_t veh_ptr, uintptr_t c10_comp,
@@ -595,7 +607,7 @@ uintptr_t ensure_unique_handling_clone(uintptr_t veh_ptr, uintptr_t c10_comp,
     return clone;
 }
 
-uintptr_t resolve_transmission(uintptr_t veh_ptr) noexcept
+uintptr_t resolve_transmission_live(uintptr_t veh_ptr) noexcept
 {
     if (!g_state.gearbox_comp || veh_ptr < kMinValidPtr || g_state.faulted.load())
         return 0u;
@@ -614,6 +626,18 @@ uintptr_t resolve_transmission(uintptr_t veh_ptr) noexcept
     uintptr_t car = 0u;
     if (!read_val(tx + kTransmissionCarOffset, car) || car != veh_ptr)
         return 0u;
+    return tx;
+}
+
+uintptr_t resolve_transmission(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexcept
+{
+    if (lk != nullptr && lk->tx_ready)
+        return lk->tx;
+    const uintptr_t tx = resolve_transmission_live(veh_ptr);
+    if (lk != nullptr) {
+        lk->tx_ready = true;
+        lk->tx = tx;
+    }
     return tx;
 }
 
@@ -660,7 +684,7 @@ const FieldDesc* find_field(uint32_t hash) noexcept
 }
 
 bool resolve_field_target(uintptr_t veh_ptr, const FieldDesc& field, ResolvedTarget& out,
-                          bool allow_clone) noexcept
+                          bool allow_clone, RpcLookup* lk = nullptr) noexcept
 {
     out = {};
     const uintptr_t comp = ecs_entity_component(veh_ptr, field.component_id);
@@ -684,7 +708,7 @@ bool resolve_field_target(uintptr_t veh_ptr, const FieldDesc& field, ResolvedTar
         return true;
     }
     case StorageKind::brake_steer_block_f32: {
-        const uintptr_t block = find_brake_steer_block(veh_ptr);
+        const uintptr_t block = find_brake_steer_block(veh_ptr, lk);
         if (block < kMinValidPtr)
             return false;
         out.component_addr = block;
@@ -694,7 +718,7 @@ bool resolve_field_target(uintptr_t veh_ptr, const FieldDesc& field, ResolvedTar
         return true;
     }
     case StorageKind::final_drive_f32: {
-        const uintptr_t tx = resolve_transmission(veh_ptr);
+        const uintptr_t tx = resolve_transmission(veh_ptr, lk);
         if (tx == 0u)
             return false;
         out.component_addr = tx;
@@ -1491,15 +1515,17 @@ std::wstring module_directory() noexcept
     return dir.substr(0u, slash);
 }
 
-std::wstring find_kerosene_ini() noexcept
+std::wstring find_kerosene_file(const wchar_t* env_name, const wchar_t* rel) noexcept
 {
     wchar_t override_buf[MAX_PATH * 2]{};
-    const DWORD ov = GetEnvironmentVariableW(L"DRIFTIFY_KERO_INI", override_buf, MAX_PATH * 2);
-    if (ov > 0u && ov < MAX_PATH * 2u)
-        return std::wstring(override_buf, ov);
+    if (env_name != nullptr) {
+        const DWORD ov = GetEnvironmentVariableW(env_name, override_buf, MAX_PATH * 2);
+        if (ov > 0u && ov < MAX_PATH * 2u)
+            return std::wstring(override_buf, ov);
+    }
     std::wstring dir = module_directory();
     for (int i = 0; i < 8 && !dir.empty(); ++i) {
-        std::wstring candidate = dir + L"\\plugins\\Kerosene\\drivetrain.ini";
+        std::wstring candidate = dir + rel;
         if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES)
             return candidate;
         const std::size_t slash = dir.find_last_of(L"\\/");
@@ -1508,6 +1534,11 @@ std::wstring find_kerosene_ini() noexcept
         dir.resize(slash);
     }
     return {};
+}
+
+std::wstring find_kerosene_ini() noexcept
+{
+    return find_kerosene_file(L"DRIFTIFY_KERO_INI", L"\\plugins\\Kerosene\\drivetrain.ini");
 }
 
 // Sets present=1 when Kerosene's drivetrain.ini exists and parses enabled=0|1.
@@ -1577,6 +1608,25 @@ void handle_rpc(std::string_view payload_view) noexcept
             return;
         }
         char out[1024]{};
+
+        if (op == "now") {
+            // Monotonic millisecond clock for the script's hitch profiling.
+            static const double qpc_ms = []() noexcept {
+                LARGE_INTEGER f{};
+                if (!QueryPerformanceFrequency(&f) || f.QuadPart <= 0)
+                    return 0.0;
+                return 1000.0 / static_cast<double>(f.QuadPart);
+            }();
+            LARGE_INTEGER c{};
+            QueryPerformanceCounter(&c);
+            const int n = std::snprintf(out, sizeof(out),
+                                        "{\"id\":%llu,\"ok\":1,\"t\":%.3f}",
+                                        static_cast<unsigned long long>(id),
+                                        static_cast<double>(c.QuadPart) * qpc_ms);
+            if (n > 0)
+                send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
 
         if (op == "ping") {
             const int n = std::snprintf(out, sizeof(out),
@@ -1649,6 +1699,7 @@ void handle_rpc(std::string_view payload_view) noexcept
             respond_id_ok(id, false);
             return;
         }
+        RpcLookup rpc_lookup{};
 
         if (op == "fd_set") {
             double v = 0.0;
@@ -1676,7 +1727,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                 return;
             }
             ResolvedTarget target{};
-            if (!resolve_field_target(veh_ptr, *field, target, false)) {
+            if (!resolve_field_target(veh_ptr, *field, target, false, &rpc_lookup)) {
                 respond_id_ok(id, false);
                 return;
             }
@@ -1713,7 +1764,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                 return;
             }
             ResolvedTarget target{};
-            if (!resolve_field_target(veh_ptr, *field, target, true)) {
+            if (!resolve_field_target(veh_ptr, *field, target, true, &rpc_lookup)) {
                 respond_id_ok(id, false);
                 return;
             }
@@ -1757,7 +1808,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                 respond_id_ok(id, false);
                 return;
             }
-            const uintptr_t block = find_brake_steer_block(veh_ptr);
+            const uintptr_t block = find_brake_steer_block(veh_ptr, &rpc_lookup);
             float value = 0.0f;
             if (block < kMinValidPtr ||
                 !read_val(block + static_cast<uintptr_t>(o), value) ||
@@ -1770,6 +1821,61 @@ void handle_rpc(std::string_view payload_view) noexcept
                                         static_cast<double>(value));
             if (n > 0)
                 send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
+        // One-call raw snapshot (read-only): comma-separated float lists of the
+        // vehicle handling data (0..rawmax) and brake/steer block (0..brawmax).
+        // Used by RE / drift-kit probes so a dump costs one RPC, not hundreds.
+        if (op == "rawdump") {
+            double rm = 0.0, bm = -4.0;
+            if (!json_number(body, "rawmax", rm))
+                rm = -4.0;
+            if (!json_number(body, "brawmax", bm))
+                bm = -4.0;
+            if (rm > (double)kHandlingRawReadMaxOffset || bm > (double)kBrakeRawReadMaxOffset) {
+                respond_id_ok(id, false);
+                return;
+            }
+            std::string resp = "{\"id\":" + std::to_string(static_cast<unsigned long long>(id)) + ",\"ok\":1,\"raw\":\"";
+            char num[32]{};
+            if (rm >= 0.0) {
+                const uintptr_t comp = ecs_entity_component(veh_ptr, kCompC10);
+                uintptr_t handling_ptr = 0u;
+                if (comp < kMinValidPtr || !read_val(comp + kC10HandlingDataOffset, handling_ptr) ||
+                    handling_ptr < kMinValidPtr) {
+                    respond_id_ok(id, false);
+                    return;
+                }
+                for (uint32_t o = 0; o <= static_cast<uint32_t>(rm); o += 4u) {
+                    float v = 0.0f;
+                    if (read_val(handling_ptr + o, v) && std::isfinite(v))
+                        std::snprintf(num, sizeof(num), "%.6g", static_cast<double>(v));
+                    else
+                        std::snprintf(num, sizeof(num), "nan");
+                    if (o != 0u)
+                        resp.push_back(',');
+                    resp += num;
+                }
+            }
+            resp += "\",\"braw\":\"";
+            if (bm >= 0.0) {
+                const uintptr_t block = find_brake_steer_block(veh_ptr, &rpc_lookup);
+                if (block >= kMinValidPtr) {
+                    for (uint32_t o = 0; o <= static_cast<uint32_t>(bm); o += 4u) {
+                        float v = 0.0f;
+                        if (read_val(block + o, v) && std::isfinite(v))
+                            std::snprintf(num, sizeof(num), "%.6g", static_cast<double>(v));
+                        else
+                            std::snprintf(num, sizeof(num), "nan");
+                        if (o != 0u)
+                            resp.push_back(',');
+                        resp += num;
+                    }
+                }
+            }
+            resp += "\"}";
+            send_response(resp.c_str(), resp.size());
             return;
         }
 
@@ -1794,7 +1900,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                 double value = -1.0e30;
                 const FieldDesc* const field = find_field(hashes[i]);
                 ResolvedTarget target{};
-                if (field && resolve_field_target(veh_ptr, *field, target, false)) {
+                if (field && resolve_field_target(veh_ptr, *field, target, false, &rpc_lookup)) {
                     float v = 0.0f, raw = 0.0f, aux_f32 = 0.0f;
                     uint8_t aux = 0u;
                     bool has_aux = false;
@@ -1846,7 +1952,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                     const float want = values[i];
                     if (std::isfinite(want) && want >= field->min_value && want <= field->max_value) {
                         ResolvedTarget target{};
-                        if (resolve_field_target(veh_ptr, *field, target, true) &&
+                        if (resolve_field_target(veh_ptr, *field, target, true, &rpc_lookup) &&
                             write_resolved_field(*field, target, want)) {
                             float v = 0.0f, raw = 0.0f, aux_f32 = 0.0f;
                             uint8_t aux = 0u;
@@ -1876,7 +1982,7 @@ void handle_rpc(std::string_view payload_view) noexcept
         }
 
         if (op == "gear") {
-            const uintptr_t tx = resolve_transmission(veh_ptr);
+            const uintptr_t tx = resolve_transmission(veh_ptr, &rpc_lookup);
             if (tx == 0u) {
                 respond_id_ok(id, false);
                 return;
@@ -1905,7 +2011,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                 respond_id_ok(id, false);
                 return;
             }
-            const uintptr_t tx = resolve_transmission(veh_ptr);
+            const uintptr_t tx = resolve_transmission(veh_ptr, &rpc_lookup);
             int32_t count = 0;
             uintptr_t table = 0u;
             float ratio = 0.0f;

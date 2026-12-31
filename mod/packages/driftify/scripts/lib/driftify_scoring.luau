@@ -230,6 +230,8 @@ function SC.clear_combo()
     S.gap_logged = false
     S.heading = nil
     S.ssl = nil
+    S.yaw_rate = 0.0
+    S.slip_rate = 0.0
     SC.reset_tricks()
 end
 
@@ -269,6 +271,9 @@ function SC.reset()
     S.gap_logged = false
     S.heading = nil
     S.ssl = nil
+    S.yaw_rate = 0.0
+    S.slip_rate = 0.0
+    S.grade = 0.0
 end
 
 -- One 20 Hz scoring sample. Returns { bank = true } when the live combo has
@@ -298,6 +303,8 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
         S.intent_at = -99.0
         S.heading = nil
         S.ssl = nil
+        S.yaw_rate = 0.0
+        S.slip_rate = 0.0
         SC.reset_tricks()
     end
     local hard_hit = false
@@ -342,6 +349,7 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
     local have_v = ok_v and type(vx) == "number" and type(vy) == "number"
     local hspd = if have_v then math.sqrt(vx * vx + vy * vy) else -1.0
     if have_v then
+        S.speed = hspd
         local spd_drop = if S.last_speed >= 0.0 then S.last_speed - hspd else 0.0
         if spd_drop >= cfg.crash_speed_drop then
             S.fast_drop_at = clock
@@ -372,10 +380,15 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
             S.steer_dir = sdir
             S.steer_at = clock
         end
-        local ok_f, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
+        local ok_f, fx, fy, fz = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
         if ok_f and type(fx) == "number" and type(fy) == "number" then
             local flen = math.sqrt(fx * fx + fy * fy)
             if flen > 0.01 then
+                -- Slope along the car's nose (forward-vector z): positive grade =
+                -- pointing downhill. Used by the drift gear control.
+                local fzz = if type(fz) == "number" then fz else 0.0
+                local l3 = math.sqrt(fx * fx + fy * fy + fzz * fzz)
+                S.grade = if l3 > 0.01 then math.clamp(-fzz / l3, -1.0, 1.0) else 0.0
                 local dot = fx * vx + fy * vy
                 local cross = fx * vy - fy * vx
                 -- Signed slip (-180..180): abs is the slide angle; the signed
@@ -390,6 +403,7 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
                     d_yaw = dh * 57.2957795
                 end
                 S.heading = heading
+                S.yaw_rate = if step > 0.0 then d_yaw / step else 0.0
                 local slip_step = 0.0
                 if S.ssl ~= nil then
                     local ds = s_lip - S.ssl
@@ -401,6 +415,9 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
                 local handbrake = inp.hbk >= cfg.input_press
                 local braking = inp.brk >= cfg.input_press
                 local stick = inp.stick
+                S.throttle = inp.thr
+                S.handbrake = inp.hbk
+                S.steer = inp.steer
                 if stick then
                     S.steer_at = clock
                 end
@@ -430,6 +447,7 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
                 local q_slip = slip_quality(slip)
                 local q_speed = speed_quality(hspd)
                 local q_rate = 1.0
+                S.slip_rate = if S.last_slip >= 0.0 and step > 0.0 then (slip - S.last_slip) / step else 0.0
                 if S.last_slip >= 0.0 then
                     local rate = (slip - S.last_slip) / step
                     if slip > 50.0 and rate > 60.0 then
@@ -566,6 +584,9 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
         S.last_slip = -1.0
         S.heading = nil
         S.ssl = nil
+        S.yaw_rate = 0.0
+        S.slip_rate = 0.0
+        S.grade = 0.0
         if hspd >= 0.0 and hspd < cfg.min_speed then
             gap_reason = "LOW_SPEED"
         end

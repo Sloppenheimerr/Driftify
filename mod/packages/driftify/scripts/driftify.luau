@@ -1,5 +1,5 @@
 --!strict
--- driftify.luau v0.3.0 (VISE / GTA VI 1.0.2.1)
+-- driftify.luau v0.4.0 (VISE / GTA VI 1.0.2.1)
 -- Per-car tiered Drift & Handling upgrades, Direct2D side-menu GUI, live car
 -- stats, editable prices, and debug probes.
 --
@@ -28,6 +28,10 @@
 -- Direct2D side-menu + input layer ------------------------------------------
 local UI: any = {}
 UI.input = {}
+-- Slider step multiplier (ticks per left/right bump). Options 5/10/25/50/100;
+-- mirrors CFG.slider_interval after load_cfg().
+UI.slider_interval = 5
+UI.on_type_error = nil
 
 do
 local d2d_stack: { any } = {}
@@ -521,13 +525,18 @@ local function d2d_change(list: any, r: any, dir: number)
         return
     end
     if r.kind == "slider" then
-        local step = r.step
+        local base_step = r.step or 0
+        -- Small-range sliders (e.g. Rear Grip -3..+3, Drift Kit 0..3) always
+        -- move one tick per bump; the interval multiplier applies to big ranges.
+        local mult = if base_step > 0 and (r.max - r.min) / base_step >= 20 then (UI.slider_interval or 5) else 1
+        local step = base_step * mult
         if not (step > 0) then
             return
         end
         local v = math.clamp(r.value + step * dir, r.min, r.max)
         v = math.floor((v - r.min) / step + 0.5) * step + r.min
         v = math.clamp(v, r.min, r.max)
+        v = math.floor(v * 1000.0 + 0.5) / 1000.0
         if v ~= r.value then
             r.value = v
             d2d_call_row(list, r, r.on_change, v, list, r)
@@ -544,12 +553,21 @@ local function d2d_change(list: any, r: any, dir: number)
     end
 end
 
+-- Accept on any slider opens the numeric keyboard with the current value;
+-- Done snaps the typed number to the slider's step/range and fires the normal
+-- on_change (drift/ui.luau), so every slider in the mod can be typed into.
 local function d2d_activate(list: any, r: any)
     if r.disabled or r.hidden then
         return
     end
     if r.kind == "toggle" or r.kind == "choice" then
         d2d_change(list, r, 1)
+    elseif r.kind == "slider" then
+        if type(r.on_select) ~= "function" then
+            DriftUI.type_value(UI, r, function(n: number)
+                d2d_call_row(list, r, r.on_change, n, list, r)
+            end)
+        end
     elseif r.kind == "submenu" and r.menu ~= nil then
         UI.focus(r.menu)
     end
@@ -605,6 +623,8 @@ function UI.keyboard(opts: any): any
         value = tostring(o.value or ""),
         max = o.max or 24,
         numeric = o.numeric == true,
+        decimal = o.decimal == true,
+        signed = o.signed == true,
         on_done = o.on_done, on_cancel = o.on_cancel,
         shift = false, quiet = 0.0, t = 0.0,
     }, D2DKB)
@@ -621,6 +641,14 @@ function UI.keyboard(opts: any): any
     end
     local last = {}
     local u0 = 0
+    if kb.numeric and kb.signed then
+        table.insert(last, { id = "-", text = "-", w = 2, u0 = u0 })
+        u0 += 2
+    end
+    if kb.numeric and kb.decimal then
+        table.insert(last, { id = ".", text = ".", w = 2, u0 = u0 })
+        u0 += 2
+    end
     for _, sp in ipairs(D2D_SPECIAL) do
         if not (kb.numeric and (sp[1] == "shift" or sp[1] == "space")) then
             table.insert(last, { id = sp[1], text = sp[2], w = sp[3], u0 = u0 })
@@ -638,7 +666,14 @@ function D2DKB:type(text: string)
         if #self.value >= self.max then
             return
         end
-        if self.numeric and not string.match(ch, "%d") then
+        if self.numeric then
+            if string.match(ch, "%d") then
+                self.value ..= ch
+            elseif ch == "-" and self.signed and self.value == "" then
+                self.value = "-"
+            elseif ch == "." and self.decimal and not string.find(self.value, ".", 1, true) then
+                self.value = if self.value == "" or self.value == "-" then self.value .. "0." else self.value .. "."
+            end
             continue
         end
         if string.match(ch, "%a") then
@@ -1048,8 +1083,8 @@ local GRIP_SETS = {
         fTyreGripFrontPeak = 0.38, fTyreGripFrontSlide = 0.30, fTyreGripFrontCurve = 0.30,
         fTyreGripRearPeak = 0.38, fTyreGripRearSlide = 0.30, fTyreGripRearCurve = 0.30,
     },
-    front_min = 0.50,
-    front_max = 0.85,
+    front_min = 0.0,
+    front_max = 1.0,
 }
 
 local APPLIED_FIELDS: { string } = {
@@ -1061,6 +1096,7 @@ local APPLIED_FIELDS: { string } = {
     "fDriveBiasFront",
     "fFinalDriveRatio",
     "fBrakeForce",
+    "fHandBrakeForce",
     "fDeformationScale",
     "fTyreFrictionFront",
     "fTyreFrictionRear",
@@ -1092,6 +1128,7 @@ local FIELD_NAMES: { string } = {
     "fMaxSpeedScale",
     "fDeformationScale",
     "fBrakeForce",
+    "fHandBrakeForce",
     "fCustomSpeedMult0",
     "fNitrousLevel",
 }
@@ -1124,114 +1161,8 @@ type Upgrade = {
     stages: { Stage },
 }
 
-local UPGRADES: { Upgrade } = {
-    -- Drift tab ---------------------------------------------------------------
-    {
-        id = "drift_kit",
-        label = "Drift Setup Kit",
-        short = "Drift Kit",
-        tab = "drift",
-        base = 2500,
-        desc = "Drift Setup; T2 adds reduce-grip, T3 1.2x power.",
-        stages = {
-            { drift_item = true },
-            { drift_item = true, reduce_grip = true },
-            { drift_item = true, reduce_grip = true, power_mult = 1.2 },
-        },
-    },
-    -- Handling tab ------------------------------------------------------------
-    {
-        id = "engine_power",
-        label = "Engine Power",
-        short = "Engine",
-        tab = "handling",
-        base = 2000,
-        desc = "Engine power x1.4 / 1.9 / 2.5.",
-        stages = {
-            { power_mult = 1.4 },
-            { power_mult = 1.9 },
-            { power_mult = 2.5 },
-        },
-    },
-    {
-        id = "low_traction",
-        label = "Low-Speed Traction",
-        short = "Low Traction",
-        tab = "traction",
-        base = 1500,
-        desc = "Launch grip: wheelspin x0.50/0.20/0.",
-        stages = {
-            { traction_loss_mult = 0.50 },
-            { traction_loss_mult = 0.20 },
-            { traction_loss_mult = 0.00 },
-        },
-    },
-    {
-        id = "high_traction",
-        label = "High-Speed Traction",
-        short = "High Traction",
-        tab = "traction",
-        base = 1500,
-        desc = "Grip: friction + caps x1.40/1.56/1.75.",
-        stages = {
-            { grip_mult = 1.40 },
-            { grip_mult = 1.5625 },
-            { grip_mult = 1.75 },
-        },
-    },
-    {
-        id = "final_drive",
-        label = "Take-Off Acceleration (WIP)",
-        short = "Take-Off (WIP)",
-        tab = "handling",
-        base = 2000,
-        desc = "Not working properly (WIP). Shorter gears x1.15/1.30/1.50 + matching max flat speed (same top speed, harder pull).",
-        stages = {
-            { final_drive_mult = 1.15, max_vel_mult = 1.15 },
-            { final_drive_mult = 1.30, max_vel_mult = 1.30 },
-            { final_drive_mult = 1.50, max_vel_mult = 1.50 },
-        },
-    },
-    {
-        id = "top_speed",
-        label = "Top Speed",
-        short = "Top Speed",
-        tab = "handling",
-        base = 1500,
-        desc = "Top speed +8/16/25%; max vel x1.08/1.18/1.30.",
-        stages = {
-            { top_speed_pct = 8.0, max_vel_mult = 1.08 },
-            { top_speed_pct = 16.0, max_vel_mult = 1.18 },
-            { top_speed_pct = 25.0, max_vel_mult = 1.30 },
-        },
-    },
-    {
-        id = "brake_force",
-        label = "Brake Force",
-        short = "Brakes",
-        tab = "handling",
-        base = 2000,
-        desc = "Brake force x1.15/1.30/1.50 (shorter stops).",
-        stages = {
-            { brake_mult = 1.15 },
-            { brake_mult = 1.30 },
-            { brake_mult = 1.50 },
-        },
-    },
-    {
-        id = "chassis",
-        label = "Reinforced Chassis",
-        short = "Chassis",
-        tab = "handling",
-        base = 1500,
-        desc = "Crash deformation x0.75/0.50/0.25 (stronger body).",
-        stages = {
-            { deform_mult = 0.75 },
-            { deform_mult = 0.50 },
-            { deform_mult = 0.25 },
-        },
-    },
-}
+local Upgrades = require("@/drift/upgrades")
+local UPGRADES: { Upgrade } = Upgrades.list
 
 local PRICE_DEFAULTS: { [string]: number } = {}
 local PRICE_ENTRIES: { { id: string, label: string, list_name: string } } = {}
@@ -1239,16 +1170,7 @@ local UPGRADE_IDS: { [string]: boolean } = {}
 local SLIDE = {
     upgrades = {} :: { [string]: Upgrade },
     by_id = {} :: { [string]: any },
-    defs = {
-        { id = "drift_kit", label = "Drift Kit", min = 0, max = 3, step = 1, default = 0, fmt = "%d/3", desc = "Stage: 0 stock, 1 kit, 2 +low grip, 3 +1.2x power." },
-        { id = "engine_power", label = "Engine Power", min = 0.5, max = 5.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "power_mult", desc = "Absolute engine power multiplier." },
-        { id = "low_traction", label = "Low-Speed Traction", min = 0, max = 1.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "traction_loss_mult", desc = "1.00 stock; lower = less launch wheelspin." },
-        { id = "high_traction", label = "High-Speed Traction", min = 1.0, max = 2.5, step = 0.05, default = 1.0, fmt = "%.2fx", key = "grip_mult", desc = "Tyre friction + grip cap multiplier." },
-        { id = "final_drive", label = "Take-Off Acceleration (WIP)", min = 1.0, max = 2.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "final_drive_mult", desc = "Not working properly (WIP). Shorter gears; max flat speed matches." },
-        { id = "top_speed", label = "Top Speed", min = 0, max = 50, step = 1, default = 0, fmt = "+%.0f%%", key = "top_speed_pct", desc = "Top speed gain; max flat speed follows." },
-        { id = "brake_force", label = "Brake Force", min = 1.0, max = 2.5, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_mult", desc = "Brake force multiplier." },
-        { id = "chassis", label = "Reinforced Chassis", min = 0.10, max = 1.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "deform_mult", desc = "Crash deformation: lower = stronger body." },
-    },
+    defs = Upgrades.defs,
 }
 for _, u in ipairs(UPGRADES) do
     UPGRADE_IDS[u.id] = true
@@ -1296,6 +1218,22 @@ local CFG = {
     -- Per-car Driftify Auto shift RPM thresholds (defaults used when absent).
     drive_up_rpms = {} :: { [string]: number },
     drive_down_rpms = {} :: { [string]: number },
+    -- Drift gear control (Driftify Auto while sliding): 0 Off, 1 Hold, 2 Smart.
+    drift_gear_ctrl = 2,
+    drift_up_rpm = 6300.0,
+    drift_down_rpm = 3000.0,
+    drift_angle_cap = 32.0,
+    -- Slider step multiplier: one left/right bump moves this many slider steps
+    -- (choices 5 / 10 / 25 / 50 / 100, shown at the top of slider menus).
+    slider_interval = 5,
+    -- Drift assists (drift/throttle.luau): thr_assist 0 off / 1 progressive /
+    -- 2 progressive + slope trim; nose_guard 0 off / 1 soft / 2 medium / 3 strong.
+    thr_assist = 2,
+    thr_curve = 1.6,
+    thr_slope = 0.8,
+    thr_ebrake = 1,
+    nose_guard = 1,
+    nose_target = 38.0,
     cur_mkey = nil :: string?, -- identity key of the car the player is in (not saved)
     legacy_front_grip = nil :: number?, -- old global value, only used to clean it from cars (not saved)
     menu_key = "F5",
@@ -1306,6 +1244,7 @@ local CFG = {
     speed_unit = 0, -- speedometer units: 0 = MPH, 1 = KM/H
     speedo = true, -- show Driftify's speedometer HUD card (Options toggle)
     drift_meter = true, -- show Driftify's Drift Combo HUD card (Options toggle)
+    hud_full = true, -- ON: full drift HUD (slip bar, target, nose/travel, assist); OFF: regular card
     -- Global custom drivetrain switch (Options toggle). OFF = stock gearbox;
     -- also auto-paused while Kerosene's drivetrain is active.
     drive_enabled = true,
@@ -1454,16 +1393,27 @@ local SPENT = 0
 local TIERS: { [string]: { [string]: number } } = {}
 local STOCK: { [string]: { [string]: number } } = {}
 
--- Front Grip value saved for one specific car (0.50 = no override, stock).
+-- The stock front traction bias (fTractionBias) of one specific car.
+local function front_bias_stock(car_key: string?): number
+    local st = if car_key ~= nil then STOCK[car_key] else nil
+    local v = if st ~= nil then st["fTractionBias"] else nil
+    if type(v) == "number" and v == v then
+        return math.clamp(v, 0.0, 1.0)
+    end
+    return 0.5
+end
+
+-- Front traction bias saved for one specific car (0.00-1.00; no entry = that
+-- car's stock bias). Full plugin range fTractionBias 0..1.
 local function front_grip_of(car_key: string?): number
     if car_key == nil then
-        return GRIP_SETS.front_min
+        return 0.5
     end
     local v = CFG.front_grips[car_key]
     if type(v) == "number" and v == v then
         return math.clamp(v, GRIP_SETS.front_min, GRIP_SETS.front_max)
     end
-    return GRIP_SETS.front_min
+    return front_bias_stock(car_key)
 end
 
 local TIER_ROMAN: { string } = { "I", "II", "III" }
@@ -1530,8 +1480,8 @@ end
 
 SLIDE.tier_value = function(d: any, tiers: { [string]: number }?): number
     local lvl = math.clamp(math.floor(if tiers ~= nil then (tiers[d.id] or 0) else 0), 0, MAX_TIER)
-    if d.id == "drift_kit" then
-        return lvl
+    if d.id == "drift_kit" or d.id == "rear_grip" then
+        return lvl -- stage number = slider value (drift kit / rear grip bias)
     end
     local u = SLIDE.upgrades[d.id]
     local st = if u ~= nil and lvl > 0 then u.stages[lvl] else nil
@@ -1615,7 +1565,7 @@ end
 local function top_speed_factor_of(tiers: { [string]: number }, car_key: string?): number
     local ov = SLIDE.override_of(car_key, "top_speed")
     if ov ~= nil then
-        return math.clamp(1.0 + ov * 0.01, 0.01, 3.0)
+        return math.clamp(1.0 + ov * 0.012, 0.01, 3.0)
     end
     local lvl = math.min(tiers.top_speed or 0, MAX_TIER)
     if lvl <= 0 then
@@ -1623,7 +1573,7 @@ local function top_speed_factor_of(tiers: { [string]: number }, car_key: string?
     end
     local u = SLIDE.upgrades.top_speed
     local pct = if u ~= nil and lvl <= #u.stages then (u.stages[lvl].top_speed_pct or 0.0) else 0.0
-    return math.clamp(1.0 + pct * 0.01, 0.01, 3.0)
+    return math.clamp(1.0 + pct * 0.012, 0.01, 3.0)
 end
 
 local CLUB_RANKS: { { name: string, at: number, reward: number, desc: string } } = {
@@ -1644,6 +1594,7 @@ local RUN = {
     banked = 0, combo = 0, combo_dist = 0.0, combo_time = 0.0, combo_mult = 1.0,
     combo_hold = 0.0, sample = 0.0, drifting = false, slip_hold = 0.0,
     angle_mult = 1.0, cur_slip = 0.0, peak_slip = 0.0, angle_sum = 0.0, angle_dist = 0.0,
+    yaw_rate = 0.0, slip_rate = 0.0,
     crash_until = 0.0, crash_vkey = nil :: string?,
     last_body = nil :: number?, last_engine = nil :: number?,
     collision_clear = nil :: boolean?, -- nil = not sampled yet this car
@@ -1656,9 +1607,16 @@ local RUN = {
     heading = nil :: number?, ssl = nil :: number?,
     spin_on = false, spin_at = -99.0, spin_acc = 0.0, spin_idx = 0,
     donut_t = 0.0, donut_yaw = 0.0, donut_rev = 0, donut_idle = 0.0,
+    throttle = 0.0, handbrake = 0.0, steer = 0.0, grade = 0.0, speed = 0.0,
 }
 local SC = require("@/driftify_scoring")
 SC.attach(RUN)
+local Gearbox = require("@/drift/gearbox")
+local Throttle = require("@/drift/throttle")
+local Hud = require("@/drift/hud")
+local DriftUI = require("@/drift/ui")
+local Sliders = require("@/drift/sliders")
+local Teleport = require("@/drift/teleport")
 local club_elapsed = 0.0
 
 -- Drift HUD panel: live combo while sliding, then the banked / rank-up summary.
@@ -1670,6 +1628,14 @@ local HUD = {
     speed_val = "", speed_l1 = "", speed_l2 = "",
     drift_visible = false, drift_next = 0.0,
     drift_title = "", drift_value = "", drift_l1 = "", drift_l2 = "", drift_l3 = "",
+    -- Full drift card payload (Options > Full drift HUD): slip vs target,
+    -- nose/travel diagram (ssl, yaw), assist status; bucket values for change
+    -- detection so the card only redraws when something visible changed.
+    drift_full = false, drift_slip = -1.0, drift_target = 38.0, drift_state = 0,
+    drift_rising = false, drift_ssl = 0.0, drift_yaw = 0.0, drift_assist = "",
+    drift_slip_i = -1, drift_ssl_i = 0, drift_yaw_i = 0.0,
+    -- Trick popup (top-centre, below the compass).
+    trick_visible = false, trick_value = "",
     -- Startup / update notice card (top-centre Direct2D card, never blocks input).
     -- Loading progress is reported there, then "Driftify Loaded / Press F5 or
     -- LB+Right", then any pending update notification.
@@ -1774,6 +1740,11 @@ local function set_status(msg: string)
     vise.log("[driftify] " .. msg)
 end
 
+UI.on_type_error = function()
+    set_status("Not a number")
+    popup("Driftify", "Not a number.")
+end
+
 
 -- Rows that use two-step confirmation: their badge switches to "Press again"
 -- while armed, so the prompt is visible inside the menu itself.
@@ -1835,9 +1806,15 @@ local function save_cfg()
         menu_key = CFG.menu_key, menu_pad = CFG.menu_pad,
         tune_key = CFG.tune_key, tune_pad = CFG.tune_pad,
         speed_unit = CFG.speed_unit, speedo = CFG.speedo, drift_meter = CFG.drift_meter,
+        hud_full = CFG.hud_full,
         drive_enabled = CFG.drive_enabled,
         shift_up_key = CFG.shift_up_key, shift_down_key = CFG.shift_down_key,
         shift_up_pad = CFG.shift_up_pad, shift_down_pad = CFG.shift_down_pad,
+        drift_gear_ctrl = CFG.drift_gear_ctrl, drift_up_rpm = CFG.drift_up_rpm,
+        drift_down_rpm = CFG.drift_down_rpm, drift_angle_cap = CFG.drift_angle_cap,
+        slider_interval = CFG.slider_interval,
+        thr_assist = CFG.thr_assist, thr_curve = CFG.thr_curve, thr_slope = CFG.thr_slope,
+        thr_ebrake = CFG.thr_ebrake, nose_guard = CFG.nose_guard, nose_target = CFG.nose_target,
     })
 end
 
@@ -1880,7 +1857,7 @@ local function load_cfg()
         CFG.reverse_only = true
     end
     if type(t.reverse_delay) == "number" and t.reverse_delay == t.reverse_delay then
-        CFG.reverse_delay = math.clamp(t.reverse_delay, 0.0, 1.0)
+        CFG.reverse_delay = math.clamp(t.reverse_delay, 0.0, 5.0)
     end
     if type(t.menu_key) == "string" then
         for _, k in ipairs(CFG.menu_keys) do
@@ -1924,8 +1901,45 @@ local function load_cfg()
     if type(t.drift_meter) == "boolean" then
         CFG.drift_meter = t.drift_meter
     end
+    if type(t.hud_full) == "boolean" then
+        CFG.hud_full = t.hud_full
+    end
     if type(t.drive_enabled) == "boolean" then
         CFG.drive_enabled = t.drive_enabled
+    end
+    if type(t.drift_gear_ctrl) == "number" and t.drift_gear_ctrl == t.drift_gear_ctrl then
+        CFG.drift_gear_ctrl = math.clamp(math.floor(t.drift_gear_ctrl), 0, 2)
+    end
+    if type(t.drift_up_rpm) == "number" and t.drift_up_rpm == t.drift_up_rpm then
+        CFG.drift_up_rpm = math.clamp(t.drift_up_rpm, 1000.0, 12000.0)
+    end
+    if type(t.drift_down_rpm) == "number" and t.drift_down_rpm == t.drift_down_rpm then
+        CFG.drift_down_rpm = math.clamp(t.drift_down_rpm, 0.0, 12000.0)
+    end
+    if type(t.drift_angle_cap) == "number" and t.drift_angle_cap == t.drift_angle_cap then
+        CFG.drift_angle_cap = math.clamp(t.drift_angle_cap, 1.0, 90.0)
+    end
+    if type(t.thr_assist) == "number" and t.thr_assist == t.thr_assist then
+        CFG.thr_assist = math.clamp(math.floor(t.thr_assist), 0, 2)
+    end
+    if type(t.thr_curve) == "number" and t.thr_curve == t.thr_curve then
+        CFG.thr_curve = math.clamp(t.thr_curve, 1.0, 3.0)
+    end
+    if type(t.thr_slope) == "number" and t.thr_slope == t.thr_slope then
+        CFG.thr_slope = math.clamp(t.thr_slope, 0.0, 1.0)
+    end
+    if type(t.thr_ebrake) == "number" and t.thr_ebrake == t.thr_ebrake then
+        CFG.thr_ebrake = if t.thr_ebrake ~= 0 then 1 else 0
+    end
+    if type(t.nose_guard) == "number" and t.nose_guard == t.nose_guard then
+        CFG.nose_guard = math.clamp(math.floor(t.nose_guard), 0, 3)
+    end
+    if type(t.nose_target) == "number" and t.nose_target == t.nose_target then
+        CFG.nose_target = math.clamp(t.nose_target, 15.0, 80.0)
+    end
+    if type(t.slider_interval) == "number" and t.slider_interval == t.slider_interval then
+        local iv = math.floor(t.slider_interval + 0.5)
+        CFG.slider_interval = if iv == 1 or iv == 5 or iv == 10 or iv == 25 or iv == 50 or iv == 100 then iv else 5
     end
     -- Manual gear-shift bindings (keyboard + controller), must stay distinct.
     local up_key_ok = false
@@ -2130,14 +2144,11 @@ local function load_tiers()
             end
         end
     end
-    -- Per-car Front Grip values (same specific-car keys as TIERS).
+    -- Per-car Front Grip (front traction bias) values, same specific-car keys.
     if type(t.front_grips) == "table" then
         for car_key, fv in pairs(t.front_grips :: any) do
             if type(car_key) == "string" and type(fv) == "number" and fv == fv then
-                local val = math.clamp(fv, GRIP_SETS.front_min, GRIP_SETS.front_max)
-                if val > GRIP_SETS.front_min + 1e-6 then
-                    CFG.front_grips[car_key] = val
-                end
+                CFG.front_grips[car_key] = math.clamp(fv, GRIP_SETS.front_min, GRIP_SETS.front_max)
             end
         end
     end
@@ -2177,14 +2188,14 @@ local function load_tiers()
     if type(t.drive_up_rpms) == "table" then
         for car_key, rv in pairs(t.drive_up_rpms :: any) do
             if type(car_key) == "string" and type(rv) == "number" and rv == rv then
-                CFG.drive_up_rpms[car_key] = math.clamp(math.floor(rv / 100 + 0.5) * 100, 4000, 9000)
+                CFG.drive_up_rpms[car_key] = math.clamp(math.floor(rv / 100 + 0.5) * 100, 1000, 12000)
             end
         end
     end
     if type(t.drive_down_rpms) == "table" then
         for car_key, rv in pairs(t.drive_down_rpms :: any) do
             if type(car_key) == "string" and type(rv) == "number" and rv == rv then
-                CFG.drive_down_rpms[car_key] = math.clamp(math.floor(rv / 100 + 0.5) * 100, 1000, 5000)
+                CFG.drive_down_rpms[car_key] = math.clamp(math.floor(rv / 100 + 0.5) * 100, 0, 12000)
             end
         end
     end
@@ -2317,6 +2328,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     local s_traction = stock_num(stock, "fLowSpeedTractionLossMult", 1.0)
     local s_final_drive = stock_num(stock, "fFinalDriveRatio", 3.5)
     local s_brake = stock_num(stock, "fBrakeForce", 1.0)
+    local s_handbrake = stock_num(stock, "fHandBrakeForce", 0.7)
     local s_deform = stock_num(stock, "fDeformationScale", 1.0)
     local s_traction_bias = stock_num(stock, "fTractionBias", 0.5)
     local s_grip: { [string]: number } = {}
@@ -2334,8 +2346,11 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         traction_loss_mult = 1.0,
         final_drive_mult = 1.0,
         brake_mult = 1.0,
+        handbrake_mult = 1.0,
         deform_mult = 1.0,
         grip_mult = 1.0,
+        rear_grip_mult = 1.0,
+        front_grip_mult = 1.0,
         low_speed_traction = s_traction,
     }
 
@@ -2353,6 +2368,11 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
                 p.traction_loss_mult = p.traction_loss_mult * ov
             elseif d.id == "high_traction" then
                 p.grip_mult = p.grip_mult * ov
+            elseif d.id == "rear_grip" then
+                -- Signed bias -3..+3 -> stock x multiplier (Upgrades.rear_grip_mult).
+                p.rear_grip_mult = p.rear_grip_mult * (Upgrades.rear_grip_mult[math.floor(ov + 0.5)] or 1.0)
+            elseif d.id == "front_tyre_grip" then
+                p.front_grip_mult = p.front_grip_mult * ov
             elseif d.id == "final_drive" then
                 p.final_drive_mult = p.final_drive_mult * ov
                 p.max_vel_mult = p.max_vel_mult * ov
@@ -2361,6 +2381,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
                 p.max_vel_mult = p.max_vel_mult * (1.0 + ov * 0.012)
             elseif d.id == "brake_force" then
                 p.brake_mult = p.brake_mult * ov
+            elseif d.id == "handbrake_force" then
+                p.handbrake_mult = p.handbrake_mult * ov
             elseif d.id == "chassis" then
                 p.deform_mult = p.deform_mult * ov
             end
@@ -2368,7 +2390,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
             for k, v in pairs(u.stages[lvl]) do
                 if k == "power_mult" or k == "max_vel_mult" or k == "bias_mult"
                     or k == "traction_loss_mult" or k == "final_drive_mult"
-                    or k == "brake_mult" or k == "deform_mult" or k == "grip_mult" then
+                    or k == "brake_mult" or k == "handbrake_mult" or k == "deform_mult"
+                    or k == "grip_mult" or k == "rear_grip_mult" or k == "front_grip_mult" then
                     p[k] = p[k] * v
                 else
                     p[k] = v
@@ -2378,10 +2401,10 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     end
 
     local traction_bias = s_traction_bias
-    if not no_options and CFG.front_grip_unlocked then
-        local fb = front_grip_of(car_key)
-        if fb > GRIP_SETS.front_min + 1e-6 then
-            traction_bias = math.max(s_traction_bias, fb)
+    if not no_options and CFG.front_grip_unlocked and car_key ~= nil then
+        local fb = CFG.front_grips[car_key]
+        if type(fb) == "number" and fb == fb then
+            traction_bias = math.clamp(fb, GRIP_SETS.front_min, GRIP_SETS.front_max)
         end
     end
 
@@ -2398,7 +2421,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     return {
         drift_item = p.drift_item == true,
         reduce_grip = p.reduce_grip == true,
-        power = math.clamp(p.power_mult, 0.5, 8.0),
+        power = math.clamp(p.power_mult, 0.1, 20.0),
         top_speed_pct = math.clamp(p.top_speed_pct, -99.0, 100.0),
         max_flat_vel = math.clamp(s_max_vel * p.max_vel_mult, 1.0, 300.0),
         -- fLowSpeedTractionLossMult: 0 = no low-speed traction loss (full launch
@@ -2410,13 +2433,23 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
         -- Brakes: higher fBrakeForce = shorter stopping distance (always good).
         brake_force = math.clamp(s_brake * p.brake_mult, 0.0, 100.0),
+        -- Handbrake Force: x stock fHandBrakeForce (downhill softening scales it).
+        handbrake_force = math.clamp(s_handbrake * p.handbrake_mult, 0.0, 100.0),
         -- Reinforced Chassis: lower fDeformationScale = less crash deformation.
         deform_scale = math.clamp(s_deform * p.deform_mult, 0.0, 10.0),
-        grip_mult = math.clamp(p.grip_mult, 0.5, 4.0),
+        grip_mult = math.clamp(p.grip_mult, 0.0, 2000.0),
+        rear_grip_mult = math.clamp(p.rear_grip_mult, 0.0, 2000.0),
+        front_grip_mult = math.clamp(p.front_grip_mult, 0.0, 2000.0),
         grip_values = (function()
             local g: { [string]: number } = {}
             for _, name in ipairs(GRIP_SETS.all) do
-                g[name] = math.clamp(s_grip[name] * p.grip_mult, 0.0, 100.0)
+                local m = p.grip_mult
+                if Sliders.is_rear_tyre(name) then
+                    m = m * p.rear_grip_mult
+                elseif Sliders.is_front_tyre(name) then
+                    m = m * p.front_grip_mult
+                end
+                g[name] = math.clamp(s_grip[name] * m, 0.0, 100.0)
             end
             return g
         end)(),
@@ -2425,11 +2458,11 @@ end
 
 local function summary_of(profile: { [string]: any }): string
     return string.format(
-        "power=%.2fx speed%%=%.0f maxvel=%.1f trac=%.1f tbias=%.3f bias=%.2f drive=%.2f brake=%.2f deform=%.2f tire=x%.2f grip=%s kit=%s",
+        "power=%.2fx speed%%=%.0f maxvel=%.1f trac=%.1f tbias=%.3f bias=%.2f drive=%.2f brake=%.2f hb=%.2f deform=%.2f tire=x%.2f front=x%.2f rear=x%.2f grip=%s kit=%s",
         profile.power, profile.top_speed_pct, profile.max_flat_vel,
         profile.low_speed_traction, profile.traction_bias, profile.drive_bias, profile.final_drive,
-        profile.brake_force, profile.deform_scale,
-        profile.grip_mult or 1.0,
+        profile.brake_force, profile.handbrake_force, profile.deform_scale,
+        profile.grip_mult or 1.0, profile.front_grip_mult or 1.0, profile.rear_grip_mult or 1.0,
         tostring(profile.reduce_grip), tostring(profile.drift_item)
     )
 end
@@ -2662,6 +2695,18 @@ local function set_handling(veh: any, field: string, value: number): boolean
     return res ~= nil and res.ok == 1
 end
 
+-- Throttle assist writes the effective engine power multiplier through here.
+Throttle.write = function(veh: any, value: number): boolean
+    return set_handling(veh, "fCheatPowerIncrease", value)
+end
+-- Downhill handbrake softening writes / reads the handbrake force field.
+Throttle.write_hb = function(veh: any, value: number): boolean
+    return set_handling(veh, "fHandBrakeForce", value)
+end
+Throttle.read_hb = function(veh: any): number?
+    return get_handling(veh, "fHandBrakeForce")
+end
+
 CFG.get_handling_many = function(veh: any, fields: { string }): { [string]: number }?
     local h = handle_hex(veh)
     if h == nil or #fields == 0 then
@@ -2753,6 +2798,14 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
     if existing ~= nil then
         local incomplete = (existing :: any)._grip_incomplete == 1
         if not (incomplete and grip_core_level(veh) >= 2) then
+            -- Older saved stocks predate fHandBrakeForce (Handbrake Force): fill it in.
+            if (existing :: any).fHandBrakeForce == nil then
+                local v = get_handling(veh, "fHandBrakeForce")
+                if v ~= nil then
+                    (existing :: any).fHandBrakeForce = v
+                    save_stock()
+                end
+            end
             return
         end
         STOCK[key] = nil
@@ -2763,6 +2816,12 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
             for k, v in pairs(legacy) do
                 if type(k) == "string" and type(v) == "number" then
                     copy[k] = v
+                end
+            end
+            if copy.fHandBrakeForce == nil then
+                local v = get_handling(veh, "fHandBrakeForce")
+                if v ~= nil then
+                    copy.fHandBrakeForce = v
                 end
             end
             STOCK[key] = copy
@@ -2882,6 +2941,7 @@ local DRIVE: { [string]: any } = {
     rpm_peak_at = 0.0,
     layout = "?",
     next_update = 0.0,
+    last_reason = "", -- drift gear control reason (module drift/gearbox)
     cache_vkey = nil,
     cache_gear = nil,
     cache_speed = nil,
@@ -3100,6 +3160,8 @@ DRIVE.forget = function(restore_veh: any?)
     DRIVE.rpm_peak_at = 0.0
     DRIVE.rev_holding = false
     DRIVE.rev_since = nil
+    DRIVE.last_reason = ""
+    Gearbox.reset()
 end
 
 -- Restores the game's stock gear range on the car Driftify was driving.
@@ -3430,20 +3492,14 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     if mode == 1 then
         local up_rpm = DRIVE.up_rpm_of(mkey)
         local down_rpm = DRIVE.down_rpm_of(mkey)
-        if rpm > 0 and clock - DRIVE.last_shift >= cooldown then
-            if want < top and (rpm >= up_rpm or rpm_plateau) then
-                want += 1
-            elseif want > 1 and rpm <= down_rpm then
-                local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
-                if pr == nil or pr <= up_rpm * 0.97 then
-                    want -= 1
-                end
-            end
-        end
-        -- Anti-stall: nearly stopped in a higher gear -> drop one gear at a time.
-        if want > 1 and speed < 2.5 and rpm > 0 and rpm < 1500 and clock - DRIVE.last_shift >= cooldown then
-            want = math.max(1, want - 1)
-        end
+        local w2, why = Gearbox.update({
+            veh = veh, clock = clock, rpm = rpm, speed = speed, cur = cur, top = top, want = want,
+            cooldown = cooldown, plateau = rpm_plateau, rpm_peak = DRIVE.rpm_peak,
+            limit_rpm = DRIVE.limit_rpm, last_shift = DRIVE.last_shift,
+            up_rpm = up_rpm, down_rpm = down_rpm, cfg = CFG, run = RUN, predict = DRIVE.predict_rpm,
+        })
+        want = w2
+        DRIVE.last_reason = why or ""
     else
         -- Manual: player shifts with E/Q or D-pad Up/Down; safety guards keep
         -- the car from stalling (low RPM) or over-revving without a shift.
@@ -3474,8 +3530,10 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         DRIVE.last_shift = clock
         DRIVE.rpm_peak = 0.0
         DRIVE.rpm_peak_at = clock
-        vise.log(string.format("[driftify] GEAR %s %d->%d rpm=%.0f speed=%.1f model=%s",
-            if mode == 1 then "AUTO" else "MANUAL", old_g, want, rpm, speed, tostring(CUR_MH)))
+        vise.log(string.format("[driftify] GEAR %s %d->%d rpm=%.0f speed=%.1f%s model=%s",
+            if mode == 1 then "AUTO" else "MANUAL", old_g, want, rpm, speed,
+            if DRIVE.last_reason ~= "" then " (" .. DRIVE.last_reason .. ")" else "",
+            tostring(CUR_MH)))
         DRIVE.set_range(veh, want, want)
         DRIVE.last_max = want
         DRIVE.last_min = want
@@ -3761,7 +3819,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     end
 
     plan("fInitialDriveMaxFlatVel", p.max_flat_vel, 0.1, 300.0)
-    plan("fCheatPowerIncrease", math.clamp(p.power, 0.5, 8.0), 0.5, 8.0)
+    plan("fCheatPowerIncrease", math.clamp(p.power, 0.1, 20.0), 0.1, 20.0)
 
     -- Top speed %: game native MODIFY_VEHICLE_TOP_SPEED (C01+0x460, clamped).
     total += 1
@@ -3806,6 +3864,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     plan("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
     plan("fBrakeForce", p.brake_force, 0.0, 100.0)
     plan("fDeformationScale", p.deform_scale, 0.0, 10.0)
+    plan("fHandBrakeForce", p.handbrake_force, 0.0, 100.0)
     local fd_field = p.final_drive
     if type(fd_field) == "number" then
         local m_live = live_get("fMaxSpeedScale")
@@ -3816,6 +3875,11 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     plan("fFinalDriveRatio", fd_field, 0.1, 20.0)
 
     if #order > 0 then
+        local wl: { string } = {}
+        for _, name in ipairs(order) do
+            table.insert(wl, string.format("%s=%.6g", name, writes[name]))
+        end
+        vise.log("[driftify] WRITE " .. table.concat(wl, " "))
         local rb_map = CFG.set_handling_many(veh, order, writes)
         if rb_map ~= nil then
             for _, name in ipairs(order) do
@@ -3862,13 +3926,20 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
 
     if p.drift_item == true then
         total += 1
+        -- The slot getter never reports the Drift Setup item, so remember that
+        -- this session already added it: re-adding on every tier/slider apply
+        -- is a ~0.6-1.2 s hitch and has crashed the game (added twice).
+        local mkey = CFG.cur_mkey
         local ok_slot, slot_item = pcall(vise.native.call, "VEHICLE::_GET_CURRENT_MOD_ITEM_IN_SLOT_ON_VEHICLE", "h,u32->u32", veh, RACE_PREP_SLOT)
-        if ok_slot and slot_item == DRIFT_ITEM then
+        if (ok_slot and slot_item == DRIFT_ITEM) or (mkey ~= nil and DRIFT_ADDED[mkey] == true) then
             okn += 1
         else
             local ok_add, added = pcall(vise.native.call, "VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", "h,u32,b->", veh, DRIFT_ITEM, false)
             if ok_add and added ~= false then
                 okn += 1
+                if mkey ~= nil then
+                    DRIFT_ADDED[mkey] = true
+                end
             else
                 table.insert(mism, "ADD_MOD_ITEM_TO_VEHICLE failed")
             end
@@ -3880,6 +3951,9 @@ end
 -- Applies profile + logs the result. Returns ok_count, total, mismatches.
 local function apply_and_log(veh: any, profile: { [string]: any }, reason: string, model_hex: string?): (number, number, { string })
     local okn, total, mism = apply_profile(veh, profile, model_hex)
+    if type(profile.power) == "number" then
+        Throttle.on_applied(profile.power)
+    end
     vise.log(string.format("[driftify] APPLY %s model=%s ok=%d/%d %s%s",
         reason, model_hex or "?", okn, total, summary_of(profile),
         if #mism > 0 then (" MISMATCH: " .. table.concat(mism, "; ")) else ""))
@@ -3899,7 +3973,7 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
     DRIVE.layout = DRIVE.layout_of(prof.drive_bias)
     local fd_mult = final_drive_mult_of(tiers, mkey)
     local ts_factor = top_speed_factor_of(tiers, mkey)
-    local had_drift = get_slot_item(veh, RACE_PREP_SLOT) == DRIFT_ITEM
+    local had_drift = get_slot_item(veh, RACE_PREP_SLOT) == DRIFT_ITEM or DRIFT_ADDED[mkey] == true
     local okn, total, mism = apply_and_log(veh, prof, reason, mh)
     if prof.drift_item == true and not had_drift then
         DRIFT_ADDED[mkey] = true
@@ -3962,6 +4036,9 @@ local function revert_active(reason: string)
 end
 
 local function leave_vehicle(reason: string)
+    -- Restore the base engine power before this car is left.
+    Throttle.restore(LAST_VEH)
+    Throttle.reset()
     -- Hand the gearbox back before this car is left.
     DRIVE.detach(LAST_VEH)
     if RUN.combo_dist > 0.0 or RUN.combo > 0.0 then
@@ -4646,6 +4723,13 @@ local function make_options_menu(): any
         end
         set_status("Drift meter " .. (if on then "ON" else "OFF"))
     end, { id = "drift_meter", desc = "ON: drift combo card. OFF: hidden." })
+    local hud_full_row = UI.toggle("Full drift HUD", CFG.hud_full, function(on: boolean)
+        CFG.hud_full = on
+        save_cfg()
+        HUD.drift_next = 0.0
+        HUD.dirty = true
+        set_status("Full drift HUD " .. (if on then "ON" else "OFF (regular card)"))
+    end, { id = "hud_full", desc = "ON: slip bar + target + nose/travel arrows + assist line. OFF: regular card." })
     local drive_row = UI.toggle("Custom drivetrain", CFG.drive_enabled, function(on: boolean)
         CFG.drive_enabled = on
         save_cfg()
@@ -4667,6 +4751,7 @@ local function make_options_menu(): any
         units_row,
         speedo_row,
         drift_meter_row,
+        hud_full_row,
         drive_row,
         kero_row,
         UI.toggle("Auto-apply on entry", CFG.auto_apply, function(on: boolean)
@@ -4903,6 +4988,33 @@ CFG.make_scoring_rows = function(): { any }
     return rows
 end
 
+-- Slider interval setting (top row of every menu that has sliders): how many
+-- slider steps one left/right bump moves (5 / 10 / 25 / 50 / 100).
+local SLIDER_INTERVALS = { 1, 5, 10, 25, 50, 100 }
+local SLIDER_INTERVAL_ROWS: { any } = {}
+
+local function make_slider_interval_row(): any
+    local cur = CFG.slider_interval or 5
+    local idx = 1
+    for i, n in ipairs(SLIDER_INTERVALS) do
+        if n == cur then
+            idx = i
+        end
+    end
+    local row = UI.choice("Slider interval", { "1", "5", "10", "25", "50", "100" }, idx,
+        function(_opt: string, i: number, _list: any, _r: any)
+            CFG.slider_interval = SLIDER_INTERVALS[i] or 5
+            UI.slider_interval = CFG.slider_interval
+            for _, rr in ipairs(SLIDER_INTERVAL_ROWS) do
+                rr.index = i
+            end
+            save_cfg()
+            set_status("Slider interval: " .. tostring(CFG.slider_interval) .. " ticks per bump")
+        end, { id = "slider_interval", desc = "Steps one left/right press moves on big sliders: 1 / 5 / 10 / 25 / 50 / 100. Small ladders (Rear Grip, Drift Kit) always move 1." })
+    table.insert(SLIDER_INTERVAL_ROWS, row)
+    return row
+end
+
 local function make_trans_menu(): any
     local mode_row = UI.choice("Mode", DRIVE.mode_names, 1, function(_opt: string, idx: number)
         local veh = get_current_vehicle()
@@ -4912,10 +5024,47 @@ local function make_trans_menu(): any
             CFG.sync_trans_ui()
         end
     end, { id = "trans_mode", desc = "Stock / Driftify Auto / Manual." })
+    local drift_gc_row = UI.choice("Drift gear control", { "Off", "Hold", "Smart" },
+        math.clamp(CFG.drift_gear_ctrl or 0, 0, 2) + 1, function(_opt: string, idx: number)
+            CFG.drift_gear_ctrl = math.clamp(idx - 1, 0, 2)
+            save_cfg()
+            local names = { "Off", "Hold", "Smart" }
+            set_status("Drift gear control: " .. (names[CFG.drift_gear_ctrl + 1] or "?"))
+        end, { id = "drift_gear_ctrl", desc = "Driftify Auto while sliding: Hold = freeze gear; Smart = hold + safe shifts." })
+    local drift_up_row = UI.slider("Drift upshift RPM", {
+        id = "drift_up_rpm",
+        min = 1000, max = 12000, step = 100,
+        value = CFG.drift_up_rpm,
+        format = "%d",
+        desc = "Smart: upshift while sliding only above this RPM (opening up).",
+    }, function(v: number)
+        CFG.drift_up_rpm = math.clamp(math.floor(v + 0.5), 1000, 12000)
+        save_cfg()
+    end)
+    local drift_down_row = UI.slider("Drift downshift RPM", {
+        id = "drift_down_rpm",
+        min = 0, max = 12000, step = 100,
+        value = CFG.drift_down_rpm,
+        format = "%d",
+        desc = "Smart: downshift while sliding only below this RPM (shallow, off throttle).",
+    }, function(v: number)
+        CFG.drift_down_rpm = math.clamp(math.floor(v + 0.5), 0, 12000)
+        save_cfg()
+    end)
+    local drift_cap_row = UI.slider("Drift shift angle cap", {
+        id = "drift_angle_cap",
+        min = 1, max = 90, step = 1,
+        value = CFG.drift_angle_cap,
+        format = "%.0f deg",
+        desc = "Smart: max slip angle for a mid-drift upshift.",
+    }, function(v: number)
+        CFG.drift_angle_cap = math.clamp(math.floor(v + 0.5), 1, 90)
+        save_cfg()
+    end)
     local gear_row = UI.info("Gear", "-", { id = "trans_gear", desc = "Current gear / mode." })
     local up_rpm_row = UI.slider("Upshift RPM", {
         id = "shift_up_rpm",
-        min = 4000, max = 9000, step = 100,
+        min = 1000, max = 12000, step = 100,
         value = DRIVE.up_rpm_of(CFG.cur_mkey),
         format = "%d",
         desc = "Auto upshift RPM.",
@@ -4928,14 +5077,14 @@ local function make_trans_menu(): any
             return
         end
         local mkey = menu_key(veh, mh)
-        CFG.drive_up_rpms[mkey] = math.clamp(math.floor(v / 100 + 0.5) * 100, 4000, 9000)
+        CFG.drive_up_rpms[mkey] = math.clamp(math.floor(v / 100 + 0.5) * 100, 1000, 12000)
         save_tiers()
         CFG.sync_trans_ui()
         set_status(string.format("Upshift RPM: %d", CFG.drive_up_rpms[mkey]))
     end)
     local down_rpm_row = UI.slider("Downshift RPM", {
         id = "shift_down_rpm",
-        min = 1000, max = 5000, step = 100,
+        min = 0, max = 12000, step = 100,
         value = DRIVE.down_rpm_of(CFG.cur_mkey),
         format = "%d",
         desc = "Auto downshift RPM.",
@@ -4948,7 +5097,7 @@ local function make_trans_menu(): any
             return
         end
         local mkey = menu_key(veh, mh)
-        CFG.drive_down_rpms[mkey] = math.clamp(math.floor(v / 100 + 0.5) * 100, 1000, 5000)
+        CFG.drive_down_rpms[mkey] = math.clamp(math.floor(v / 100 + 0.5) * 100, 0, 12000)
         save_tiers()
         CFG.sync_trans_ui()
         set_status(string.format("Downshift RPM: %d", CFG.drive_down_rpms[mkey]))
@@ -5064,7 +5213,7 @@ local function make_trans_menu(): any
     rev_delay_row = UI.slider("Reverse delay (WIP)", {
         id = "reverse_delay",
         min = 0.0,
-        max = 1.0,
+        max = 5.0,
         step = 0.05,
         value = CFG.reverse_delay,
         format = "%.2f s",
@@ -5075,7 +5224,7 @@ local function make_trans_menu(): any
             set_status("Reverse Only is locked")
             return
         end
-        CFG.reverse_delay = math.clamp(math.floor(v * 100.0 + 0.5) / 100.0, 0.0, 1.0)
+        CFG.reverse_delay = math.clamp(math.floor(v * 100.0 + 0.5) / 100.0, 0.0, 5.0)
         save_cfg()
         CFG.sync_reverse_ui()
         set_status(string.format("Reverse delay: %.2fs", CFG.reverse_delay))
@@ -5105,7 +5254,52 @@ local function make_trans_menu(): any
     CFG.ui_rev_unlock = rev_unlock_row
     CFG.ui_rev_toggle = rev_toggle_row
     CFG.ui_rev_delay = rev_delay_row
-    return UI.menu("Transmission", { mode_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row, rev_delay_row, range_row })
+    return UI.menu("Transmission", { make_slider_interval_row(), mode_row, drift_gc_row, drift_up_row, drift_down_row, drift_cap_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row, rev_delay_row, range_row })
+end
+
+local function make_assist_menu(): { any }
+    local rows: { any } = { make_slider_interval_row() }
+    table.insert(rows, UI.choice("Throttle assist", { "Off", "Progressive", "Progressive + slope" },
+        math.clamp(CFG.thr_assist or 0, 0, 2) + 1, function(_opt: string, idx: number)
+            CFG.thr_assist = math.clamp(idx - 1, 0, 2)
+            save_cfg()
+            local names = { "Off", "Progressive", "Progressive + slope" }
+            set_status("Throttle assist: " .. (names[CFG.thr_assist + 1] or "?"))
+        end, { id = "thr_assist", desc = "Progressive throttle + downhill slope trim." }))
+    table.insert(rows, UI.slider("Throttle curve", {
+        id = "thr_curve", min = 1.0, max = 3.0, step = 0.05, value = CFG.thr_curve,
+        format = "%.2f", desc = "Higher = softer tip-in (throttle^expo).",
+    }, function(v: number)
+        CFG.thr_curve = math.clamp(math.floor(v * 100.0 + 0.5) / 100.0, 1.0, 3.0)
+        save_cfg()
+    end))
+    table.insert(rows, UI.slider("Slope trim", {
+        id = "thr_slope", min = 0.0, max = 1.0, step = 0.05, value = CFG.thr_slope,
+        format = "%.2f", desc = "Downhill power trim strength (Progressive + slope).",
+    }, function(v: number)
+        CFG.thr_slope = math.clamp(math.floor(v * 100.0 + 0.5) / 100.0, 0.0, 1.0)
+        save_cfg()
+    end))
+    table.insert(rows, UI.toggle("Engine-brake softening", (CFG.thr_ebrake or 0) ~= 0, function(on: boolean)
+        CFG.thr_ebrake = if on then 1 else 0
+        save_cfg()
+        set_status("Engine-brake softening " .. (if on then "ON" else "OFF"))
+    end, { id = "thr_ebrake", desc = "ON: small power floor while sliding off throttle." }))
+    table.insert(rows, UI.choice("Nose guard", { "Off", "Soft", "Medium", "Strong" },
+        math.clamp(CFG.nose_guard or 0, 0, 3) + 1, function(_opt: string, idx: number)
+            CFG.nose_guard = math.clamp(idx - 1, 0, 3)
+            save_cfg()
+            local names = { "Off", "Soft", "Medium", "Strong" }
+            set_status("Nose guard: " .. (names[CFG.nose_guard + 1] or "?"))
+        end, { id = "nose_guard", desc = "Trims power when slip passes the target angle and keeps growing." }))
+    table.insert(rows, UI.slider("Nose target angle", {
+        id = "nose_target", min = 15, max = 80, step = 1, value = CFG.nose_target,
+        format = "%.0f deg", desc = "The drift angle the nose guard protects (where you want the nose).",
+    }, function(v: number)
+        CFG.nose_target = math.clamp(math.floor(v + 0.5), 15, 80)
+        save_cfg()
+    end))
+    return rows
 end
 
 local function make_drift_rows(): { any }
@@ -5284,14 +5478,14 @@ local function make_drift_rows(): { any }
         desc = "One-time Front Grip unlock.",
         hidden = CFG.front_grip_unlocked,
     })
-    slider_row = UI.slider("Front Grip", {
+    slider_row = UI.slider("Front Traction Bias", {
         id = "front_grip_slider",
         min = GRIP_SETS.front_min,
         max = GRIP_SETS.front_max,
         step = 0.01,
         value = front_grip_of(CFG.cur_mkey),
         format = "%.2f",
-        desc = "Per car: 0.50 stock; higher loosens rear.",
+        desc = "Per car: front share of traction 0.00-1.00 (default = this car's stock); higher loosens the rear.",
         hidden = not CFG.front_grip_unlocked,
     }, function(v: number)
         if not CFG.front_grip_unlocked then
@@ -5309,15 +5503,12 @@ local function make_drift_rows(): { any }
         if veh == nil or mh == nil then
             set_status("Get into a vehicle first")
             if live_slider ~= nil then
-                live_slider.value = GRIP_SETS.front_min
+                live_slider.value = 0.5
             end
             return
         end
         local vkey = veh_key(veh)
         local mkey = menu_key(veh, mh)
-        -- Front Grip is per car: saved under this specific car's identity only.
-        CFG.front_grips[mkey] = if val > GRIP_SETS.front_min + 1e-6 then val else nil
-        save_tiers()
         CFG.cur_mkey = mkey
         capture_stock(veh, mh, mkey)
         if CUR_VKEY ~= vkey or CUR_MH ~= mh then
@@ -5327,6 +5518,10 @@ local function make_drift_rows(): { any }
             CUR_TIERS = compute_tiers(veh, mh)
             current_model_hex = mh
         end
+        -- Per car: store the bias only when it differs from this car's stock.
+        local sb = front_bias_stock(mkey)
+        CFG.front_grips[mkey] = if math.abs(val - sb) > 0.005 then val else nil
+        save_tiers()
         local okn, total, mism = apply_for_current(veh, mh, vkey, "FRONT_GRIP")
         sync_ui_from_tiers()
         refresh_stats(veh)
@@ -5338,7 +5533,7 @@ local function make_drift_rows(): { any }
     end)
     CFG.ui_front_unlock = unlock_row
     CFG.ui_front_slider = slider_row
-    CFG.drift_settings_menu = UI.menu("Drift Settings", { unlock_row, slider_row })
+    CFG.drift_settings_menu = UI.menu("Drift Settings", { make_slider_interval_row(), unlock_row, slider_row })
     table.insert(rows, UI.submenu("Drift Settings", CFG.drift_settings_menu, {
         id = "drift_settings", desc = "Front Grip.",
     }))
@@ -5360,6 +5555,7 @@ local function make_handling_rows(): { any }
     }
     CFG.traction_menu = UI.menu("Traction", make_tier_rows("traction"))
     CFG.trans_menu = make_trans_menu()
+    CFG.assist_menu = UI.menu("Drift Assists", make_assist_menu())
     local inserted_traction = false
     local inserted_trans = false
     for _, r in ipairs(make_tier_rows("handling")) do
@@ -5387,6 +5583,9 @@ local function make_handling_rows(): { any }
             id = "transmission", desc = "Stock / Auto / Manual gearbox.",
         }))
     end
+    table.insert(rows, UI.submenu("Drift Assists", CFG.assist_menu, {
+        id = "drift_assists", desc = "Throttle curve, slope trim, nose guard.",
+    }))
     table.insert(rows, UI.submenu("Options", CFG.options_menu, {
         id = "options", desc = "Reset, keys, toggles.",
     }))
@@ -5445,7 +5644,7 @@ local function make_club_rows(): { any }
 end
 
 local function make_price_rows(): { any }
-    local rows: { any } = {}
+    local rows: { any } = { make_slider_interval_row() }
     for _, entry in ipairs(PRICE_ENTRIES) do
         local c = base_cost_of(entry.id)
         local maxp = math.max(50000, c)
@@ -5456,28 +5655,11 @@ local function make_price_rows(): { any }
             step = if maxp > 100000 then 2500 else PRICE_EDIT_STEP,
             value = c,
             format = "$%d",
+            -- Accept on the row opens the numeric keyboard (shared slider
+            -- typing): keep the typed amount exact and allow up to MAX_PRICE.
+            exact_type = true,
+            type_max = MAX_PRICE,
             desc = if entry.id == "front_grip" or entry.id == "drivetrain_swap" or entry.id == "reverse_only" then "One-time unlock price." else "T2 x2.5, T3 x5.",
-            on_select = function()
-                UI.keyboard({
-                    title = entry.label .. " price",
-                    value = tostring(base_cost_of(entry.id)),
-                    max = 8,
-                    numeric = true,
-                    on_done = function(text: string)
-                        local n = tonumber(text)
-                        if n == nil then
-                            set_status("Not a number")
-                            popup("Driftify", "Not a number.")
-                            return
-                        end
-                        confirm_clear()
-                        PRICES[entry.id] = math.clamp(math.floor(n), 0, MAX_PRICE)
-                        save_prices()
-                        refresh_price_ui()
-                        set_status(string.format("Price %s = %s", entry.label, money(base_cost_of(entry.id))))
-                    end,
-                }):open()
-            end,
         }, function(v: number)
             confirm_clear()
             PRICES[entry.id] = math.clamp(math.floor(v), 0, MAX_PRICE)
@@ -5507,7 +5689,10 @@ CFG.sync_sliders_ui = function()
     for _, d in ipairs(SLIDE.defs) do
         local r = list:get("sl_" .. d.id)
         if r ~= nil then
-            r.value = SLIDE.value_of(mkey, CUR_TIERS, d)
+            -- Slider top = the multiplier that hits the plugin's hard field limit
+            -- for this car (drift/sliders.luau dyn_max).
+            r.max = Sliders.dyn_max(d, if mkey ~= nil then STOCK[mkey] else nil, GRIP_SETS.all, GRIP_SETS.defaults)
+            r.value = math.clamp(SLIDE.value_of(mkey, CUR_TIERS, d), d.min, r.max)
             r.desc = d.desc .. (if SLIDE.override_of(mkey, d.id) ~= nil then " [custom]" else " [tier]")
         end
     end
@@ -5557,6 +5742,7 @@ end
 
 CFG.make_slider_rows = function(): { any }
     local rows: { any } = {
+        make_slider_interval_row(),
         UI.info("Car", "Not in a vehicle", { id = "sl_car", desc = "Per-car custom tune; sliders override tiers." }),
     }
     for _, d in ipairs(SLIDE.defs) do
@@ -5603,11 +5789,21 @@ end
 -- Build the page after loading saved state
 
 load_cfg()
+UI.slider_interval = CFG.slider_interval or 5
 load_scoring()
 load_prices()
 load_tiers()
 load_stock()
 load_club()
+
+Teleport.init({
+    ui = UI,
+    status = set_status,
+    popup = popup,
+    reserved = function(k: string): boolean
+        return k == CFG.menu_key or k == CFG.tune_key or k == CFG.shift_up_key or k == CFG.shift_down_key
+    end,
+})
 
 page = UI.page({
     title = "Driftify",
@@ -5616,6 +5812,7 @@ page = UI.page({
         { name = "Handling", rows = make_handling_rows() },
         { name = "Stats", rows = make_stats_rows() },
         { name = "Club", rows = make_club_rows() },
+        { name = "Teleport", rows = Teleport.make_rows() },
     },
     on_open = function()
         confirm_clear()
@@ -5630,6 +5827,7 @@ page = UI.page({
         sync_club_ui()
         refresh_price_ui()
         CFG.sync_trans_ui()
+        Teleport.on_open()
         if veh ~= nil then
             if page.tab == nil or page.tab == 3 then
                 refresh_stats(veh)
@@ -5694,16 +5892,23 @@ end
 
 -- Direct2D HUD sync (drift meter + speedometer + startup/update notice; no ui_kit)
 
+-- Diagnostic frame-rate / throttle-write / HUD-redraw summary (one PERF line
+-- per 5 s). ema = smoothed frame time, used to slow the HUD cards down when the
+-- game is already running slowly (each card redraw costs the overlay thread
+-- 10-25 ms; fewer redraws when frames are expensive).
+local PERF = { time = 0.0, frames = 0, maxdt = 0.0, ema = 0.0333, hud = 0 }
+
 HUD.sync = function()
     local busy = if type(UI.busy) == "function" then UI.busy() else false
     local drift_vis = (not busy) and HUD.drift_visible and CFG.drift_meter
     local speed_vis = (not busy) and HUD.speed_shown and CFG.speedo
     local notice_vis = (not busy) and HUD.notice_visible
+    local trick_vis = (not busy) and HUD.trick_visible and HUD.trick_value ~= ""
     local ev = (vise :: any).events
     if type(ev) ~= "table" or type(ev.emit) ~= "function" then
         return
     end
-    if not drift_vis and not speed_vis and not notice_vis then
+    if not drift_vis and not speed_vis and not notice_vis and not trick_vis then
         if HUD.sync_hidden then
             return
         end
@@ -5714,6 +5919,7 @@ HUD.sync = function()
             drift = { visible = false },
             speed = { visible = false },
             notice = { visible = false },
+            trick = { visible = false },
         })
         return
     end
@@ -5730,9 +5936,22 @@ HUD.sync = function()
             title = HUD.drift_title,
             value = HUD.drift_value,
             lines = { HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 },
+            full = HUD.drift_full,
+            slip = HUD.drift_slip,
+            target = HUD.drift_target,
+            state = HUD.drift_state,
+            rising = HUD.drift_rising,
+            ssl = HUD.drift_ssl,
+            yaw = HUD.drift_yaw,
+            assist = HUD.drift_assist,
         }
     else
         payload.drift = { visible = false }
+    end
+    if trick_vis then
+        payload.trick = { visible = true, title = "TRICK", value = HUD.trick_value }
+    else
+        payload.trick = { visible = false }
     end
     if speed_vis then
         payload.speed = {
@@ -5756,6 +5975,7 @@ HUD.sync = function()
     else
         payload.notice = { visible = false }
     end
+    PERF.hud += 1
     pcall(ev.emit, "driftify:hud", payload)
 end
 
@@ -5786,7 +6006,7 @@ HUD.boot = {
     update = nil,
     update_pending = false,
     update_shown = false,
-    version = "0.3.0",
+    version = "0.4.0",
     facts = {
         core_ok = false, core_ver = "",
         lab_ok = 0, lab_fail = 0,
@@ -5998,6 +6218,12 @@ end
 
 vise.on_tick(function(dt: number)
     clock += dt
+    PERF.time += dt
+    PERF.frames += 1
+    PERF.ema += (dt - PERF.ema) * 0.1
+    if dt > PERF.maxdt then
+        PERF.maxdt = dt
+    end
     if arm_id ~= nil and clock > arm_until then
         confirm_clear()
     end
@@ -6012,7 +6238,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded v0.3.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.4.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms_parts = 0
         local ms_ready = false
@@ -6075,6 +6301,7 @@ vise.on_tick(function(dt: number)
     local main_open = UI.is_open(page)
     local tune_open = UI.is_open(CFG.tune_page)
     local is_open = main_open or tune_open
+    Teleport.tick(dt, is_open)
     if CFG.menu_logged_open ~= is_open then
         CFG.menu_logged_open = is_open
         vise.log(if is_open then "[driftify] MENU open" else "[driftify] MENU closed")
@@ -6167,7 +6394,8 @@ vise.on_tick(function(dt: number)
                 SHOP_PENDING_STABLE = 0
                 local eff, shop_any, menu_any = compute_tiers(veh, mh)
                 CUR_TIERS = eff
-                local fg_val = if CFG.front_grip_unlocked then front_grip_of(mkey) else GRIP_SETS.front_min
+                local fg_custom = CFG.front_grip_unlocked and CFG.front_grips[mkey] ~= nil
+                local fg_val = if fg_custom then front_grip_of(mkey) else nil
                 local dl_val = if CFG.drivetrain_unlocked then CFG.drive_layouts[mkey] else nil
                 local cached_apply = false
                 local expected: any = nil
@@ -6177,10 +6405,13 @@ vise.on_tick(function(dt: number)
                     and SLIDE.same(FD.sliders[mkey], CFG.slider_overrides[mkey])
                     and DRIVE.applied_front[mkey] == CFG.front_grips[mkey]
                     and DRIVE.applied_layout[mkey] == CFG.drive_layouts[mkey]
-                    and (has_tiers(eff) or custom_sl or fg_val > GRIP_SETS.front_min + 1e-6 or dl_val ~= nil) then
+                    and (has_tiers(eff) or custom_sl or fg_custom or dl_val ~= nil) then
                     expected = profile_from_tiers(mkey, mh, eff)
                     local live_power = get_handling(veh, "fCheatPowerIncrease")
-                    if live_power ~= nil and close_enough(live_power, expected.power) then
+                    local power_ok = live_power ~= nil and (close_enough(live_power, expected.power)
+                        or (Throttle.applied ~= nil and close_enough(Throttle.base, expected.power)
+                            and close_enough(live_power, Throttle.applied)))
+                    if power_ok then
                         cached_apply = expected.drift_item ~= true or get_slot_item(veh, RACE_PREP_SLOT) == DRIFT_ITEM
                     end
                 end
@@ -6206,12 +6437,12 @@ vise.on_tick(function(dt: number)
                     else
                         set_status(string.format("%s %d/%d, %d failed", vehicle_display_name(mh), okn, total, #mism))
                     end
-                elseif custom_sl or fg_val > GRIP_SETS.front_min + 1e-6 or dl_val ~= nil then
+                elseif custom_sl or fg_custom or dl_val ~= nil then
                     local okn, total, mism = apply_for_current(veh, mh, vk, "DRIFT_OPTIONS", {})
                     if #mism == 0 then
                         local what = if dl_val ~= nil then ("Drivetrain " .. tostring(DRIVE.layout))
                             elseif custom_sl then "Custom tune"
-                            else string.format("Front Grip %.2f", fg_val)
+                            else string.format("Front Grip %.2f", fg_val or 0.5)
                         set_status(string.format("%s %s", vehicle_display_name(mh), what))
                     else
                         set_status(string.format("%s options: %d failed", vehicle_display_name(mh), #mism))
@@ -6435,6 +6666,16 @@ vise.on_tick(function(dt: number)
             end
         end
 
+        -- Drift throttle / nose guard: 20 Hz power trim while driving.
+        if not is_open and veh ~= nil then
+            Throttle.poll += dt
+            if Throttle.poll >= 0.05 then
+                local tstep = Throttle.poll
+                Throttle.poll = 0.0
+                Throttle.update(veh, { run = RUN, cfg = CFG, dt = tstep })
+            end
+        end
+
 
         RUN.sample += dt
         if RUN.sample >= SC.cfg.sample_dt then
@@ -6469,8 +6710,16 @@ vise.on_tick(function(dt: number)
             HUD.dirty = true
         end
     elseif not is_open and clock >= HUD.speed_next then
-        HUD.speed_next = clock + 0.2
+        -- 4 Hz normally, 2 Hz under 24 fps, 1.3 Hz under 16 fps (each card
+        -- redraw costs the plugin overlay thread 12-70 ms).
+        HUD.speed_next = clock + (if PERF.ema > 0.06 then 0.75 elseif PERF.ema > 0.042 then 0.5 else 0.25)
         DRIVE.update_speed(veh)
+    end
+
+    -- Trick popup (top-centre, below the compass): big bold text only, shown
+    -- while a trick is fresh (RUN.trick_until).
+    if Hud.apply_trick(HUD, RUN, clock) then
+        HUD.dirty = true
     end
 
     -- Drift HUD: live combo while a combo exists (not just while the current
@@ -6479,46 +6728,39 @@ vise.on_tick(function(dt: number)
     -- brief straighten and stops the recent bank banner (older, lower score)
     -- from flashing in and out during a long drift.
     if veh ~= nil and RUN.combo_dist >= SC.cfg.min_bank_m then
-        -- Refresh the live card at 10 Hz and only when its text changed:
-        -- rebuilding strings every frame caused GC churn.
+        -- Refresh the live card at 5 Hz (3 Hz when the game is already slow)
+        -- and only when something visible changed (drift/hud.luau).
         if clock >= HUD.drift_next then
-            HUD.drift_next = clock + 0.1
-            local m = RUN.combo_mult
-            local mult_line
-            if clock < RUN.trick_until then
-                mult_line = "TRICK " .. RUN.trick_label
-            elseif m >= SC.cfg.mult_max then
-                mult_line = string.format("Max dist multiplier x%.1f", SC.cfg.mult_max)
-            else
-                local next_at = (math.floor(RUN.combo_dist / SC.cfg.mult_step) + 1) * SC.cfg.mult_step
-                mult_line = string.format("Next dist x%.1f at %.0f m",
-                    math.min(m + SC.cfg.mult_inc, SC.cfg.mult_max), next_at)
-            end
-            local value = string.format("+%d PTS", math.floor(RUN.combo))
-            local l1 = string.format("Slip %.0f deg  |  Angle x%.2f", RUN.cur_slip, RUN.angle_mult)
-            local l2 = string.format("%.0f m slid  |  %.1f s  |  Dist x%.1f", RUN.combo_dist, RUN.combo_time, m)
-            if HUD.drift_visible ~= true or HUD.drift_title ~= "DRIFT COMBO" or HUD.drift_value ~= value
-                or HUD.drift_l1 ~= l1 or HUD.drift_l2 ~= l2 or HUD.drift_l3 ~= mult_line then
-                HUD.drift_visible = true
-                HUD.drift_title, HUD.drift_value = "DRIFT COMBO", value
-                HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 = l1, l2, mult_line
+            HUD.drift_next = clock + (if PERF.ema > 0.06 then 0.5 elseif PERF.ema > 0.042 then 0.33 else 0.2)
+            if Hud.apply_live(HUD, CFG, SC.cfg, RUN, clock, Throttle.status) then
                 HUD.dirty = true
             end
         end
     elseif veh ~= nil and clock < HUD.banner_until then
         local bl = HUD.banner_lines
         if HUD.drift_visible ~= true or HUD.drift_title ~= HUD.banner_title or HUD.drift_value ~= HUD.banner_value
-            or HUD.drift_l1 ~= (bl[1] or "") or HUD.drift_l2 ~= (bl[2] or "") or HUD.drift_l3 ~= (bl[3] or "") then
+            or HUD.drift_l1 ~= (bl[1] or "") or HUD.drift_l2 ~= (bl[2] or "") or HUD.drift_l3 ~= (bl[3] or "")
+            or HUD.drift_full then
             HUD.drift_visible = true
+            HUD.drift_full = false
+            HUD.drift_slip = -1.0
             HUD.drift_title, HUD.drift_value = HUD.banner_title, HUD.banner_value
             HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 = bl[1] or "", bl[2] or "", bl[3] or ""
             HUD.dirty = true
         end
     elseif HUD.drift_visible then
         HUD.drift_visible = false
+        HUD.drift_full = false
         HUD.dirty = true
     end
 
     HUD.tick_boot(dt, is_open)
     HUD.sync()
+    if PERF.time >= 5.0 then
+        vise.log(string.format("[driftify] PERF %.1f fps avg=%.1fms max=%.1fms thr_writes=%d hud=%d",
+            PERF.frames / PERF.time, PERF.time / PERF.frames * 1000.0, PERF.maxdt * 1000.0,
+            Throttle.perf_writes or 0, PERF.hud))
+        PERF.time, PERF.frames, PERF.maxdt, PERF.hud = 0.0, 0, 0.0, 0
+        Throttle.perf_writes = 0
+    end
 end)

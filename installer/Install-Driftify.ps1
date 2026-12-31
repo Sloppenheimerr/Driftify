@@ -1,7 +1,10 @@
 # Install-Driftify.ps1 - installs ONLY the Driftify mod package into VISE.
-# One installer for every VISE 1.2.x install it can find:
+# One installer for every VISE 1.2.x install it can find (the VISE root is the
+# folder that holds vise_core.dll, plugins\ and scripts\):
 #   * Vodka Continued        : %LOCALAPPDATA%\vodka-continued
-#   * LMB / LarpMoreBetter   : %LOCALAPPDATA\larp-more-better\bin   (VISE root of LMB)
+#   * LMB / LarpMoreBetter v0.9.x : %LOCALAPPDATA%\larp-more-better        (VISE root moved to the LMB folder)
+#   * LMB / LarpMoreBetter v0.8.x : %LOCALAPPDATA%\larp-more-better\bin    (older LMB layout)
+# The package always goes to <VISE root>\packages\driftify\.
 # By default it installs into every target found. Driftify never bundles or
 # replaces VISE core, plugin, profile or ui_kit files.
 #
@@ -66,8 +69,9 @@ if ($TargetDir -ne '') {
         $candidates += @{ Name = 'Vodka Continued'; Root = (Join-Path $env:LOCALAPPDATA 'vodka-continued') }
     }
     if (-not $NoLmb) {
-        $lmbBin = Join-Path $env:LOCALAPPDATA 'larp-more-better\bin'
-        $candidates += @{ Name = 'LMB (LarpMoreBetter)'; Root = $lmbBin }
+        # LMB v0.9.x: VISE root is the LMB folder itself. Older LMB: VISE root is bin\.
+        $candidates += @{ Name = 'LMB (LarpMoreBetter)'; Root = (Join-Path $env:LOCALAPPDATA 'larp-more-better') }
+        $candidates += @{ Name = 'LMB (LarpMoreBetter, v0.8 and older)'; Root = (Join-Path $env:LOCALAPPDATA 'larp-more-better\bin') }
     }
 }
 
@@ -92,7 +96,7 @@ foreach ($t in $candidates) {
         if (-not (Test-Path (Join-Path $target $rel))) { $missing += $rel }
     }
     if ($missing.Count -gt 0) {
-        Write-Host ("Not a VISE install (missing: " + ($missing -join ', ') + ") - skipped.") -ForegroundColor Yellow
+        Write-Host ("Not a VISE root here (missing: " + ($missing -join ', ') + ") - skipped.") -ForegroundColor DarkGray
         continue
     }
     $anyTargetFound = $true
@@ -116,21 +120,40 @@ foreach ($t in $candidates) {
     $backed = 0
     $removed = 0
 
-    # Older Driftify installs used flat files (scripts\driftify.luau + mods\modshop\driftify.modshop.json).
-    # Move those to the backup so only packages\driftify\ loads. Saved tiers in
+    # Stray Driftify files: older flat installs (scripts\driftify.luau +
+    # mods\modshop\driftify.modshop.json) and files unpacked loose into the VISE
+    # root instead of packages\driftify\ (scripts\driftify.luau, scripts\lib\...,
+    # plugins\driftify-core.asi, modshop\..., vise.mod.json). Move them to the
+    # backup so only packages\driftify\ loads. Saved tiers in
     # scripts\.data\driftify.json are kept (same storage id).
-    foreach ($rel in @('scripts\driftify.luau', 'mods\modshop\driftify.modshop.json')) {
+    $stray = @(
+        'scripts\driftify.luau',
+        'scripts\lib\driftify_scoring.luau',
+        'scripts\lib\drift',
+        'plugins\driftify-core.asi',
+        'mods\modshop\driftify.modshop.json',
+        'modshop\driftify.modshop.json'
+    )
+    foreach ($rel in $stray) {
         $old = Join-Path $target $rel
         if (Test-Path $old) {
             $bak = Join-Path $backup $rel
             $bakDir = Split-Path $bak -Parent
             if (-not (Test-Path $bakDir)) { New-Item -ItemType Directory -Force -Path $bakDir | Out-Null }
-            Copy-Item $old $bak -Force
+            Copy-Item $old $bak -Recurse -Force
             $backupUsed = $true
             $backed++
-            Remove-Item $old -Force
+            Remove-Item $old -Recurse -Force
             $removed++
         }
+    }
+    $strayManifest = Join-Path $target 'vise.mod.json'
+    if ((Test-Path $strayManifest -PathType Leaf) -and ((Get-Content $strayManifest -Raw) -match '"id"\s*:\s*"driftify"')) {
+        Copy-Item $strayManifest (Join-Path $backup 'vise.mod.json') -Force
+        $backupUsed = $true
+        $backed++
+        Remove-Item $strayManifest -Force
+        $removed++
     }
 
     # Copy ONLY the Driftify package (no VISE core, plugins, profiles, ui_kit or config).
