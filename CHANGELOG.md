@@ -1,18 +1,28 @@
 # Driftify — Changelog
 
 All notable changes to **Driftify** (GTA VI 1.0.2.1, stock VISE 1.2.x).
-Official mod version: **0.4.0**.
+Official mod version: **0.5.0**.
 
-**v0.4.0 lists ONLY the differences from v0.3** (the previous release).
-Older history up to and including v0.3 is kept below and in
+**v0.5.0 lists ONLY the differences from v0.4** (the previous release).
+Older history up to and including v0.4 is kept below and in
 `CHANGELOG-full-history.md` in the source tree.
 
 ---
 
-## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias + Tyre Heat + Clutch Kick/Shift Lock + WIP fixes
+## 2026-12-31 - v0.5.0 (changes since v0.4.0) - Drivetrain swap fix + Steering Lock + Drift Suspension (BROKEN) + Brake Bias + Tyre Heat + Clutch Kick/Shift Lock + WIP fixes
 
 ### Added
 
+- **Drift tab layout (F5 > Drift):** Handbrake Force, Steering Lock, Drift
+  Suspension, Brake Bias and Reinforced Chassis tier rows moved from Handling
+  to the Drift tab (Engine Power, Take-Off Acceleration, Top Speed, Brake
+  Force and the Traction submenu stay in Handling).
+- **Drift Suspension marked BROKEN and disabled:** its F5 row and F6 slider
+  are greyed out and carry a BROKEN badge/[BROKEN] label; disabled rows are
+  skipped by menu navigation (not selectable). `Susp.plan`/`Susp.apply` now
+  only touch `fBrakeBias`, so every apply skips the 4 suspension fields and
+  reports no failures; saved suspension tiers/sliders stay on disk but
+  inactive until the plugin block lookup is fixed.
 - **Clutch Kick button + Shift Lock (F5 > Transmission submenu,
   `drift/kick.luau`).**
   - Clutch Kick: bindable key (default `C`, cycles) + pad (default None) that
@@ -52,7 +62,7 @@ Older history up to and including v0.3 is kept below and in
   emits the `tyres` card in the `driftify:hud` view-model; the overlay parses
   `wheels[4]` and adds a fifth HUD pane (`CardStyle::Tyres`).
 
-- **Steering Lock upgrade (Handling tab + Mod Shop, F5/F6 slider).**
+- **Steering Lock upgrade (Drift tab + Mod Shop, F5/F6 slider).**
   `fSteeringLock` (drive block `0xEDF48412 + 0x08`, plugin field, clamp 0-2 rad)
   x1.10 / x1.20 / x1.30 tiers (base $2,000), per-car slider x0.50 up to the
   per-car ceiling, stock capture/migration. The game's Drift Setup item raises
@@ -60,16 +70,18 @@ Older history up to and including v0.3 is kept below and in
   and stacks on that raise; the stock base is re-adopted whenever Drift Setup is
   added/removed, and a 4 Hz re-assert keeps the multiplier applied across
   handling rebuilds.
-- **Drift Suspension upgrade (Handling tab + Mod Shop, F5/F6 slider).**
-  `fSuspensionCompDamp` / `fSuspensionReboundDamp` / `fAntiRollBarForce`
-  x1.15 / x1.30 / x1.50 tiers (base $2,500) and `fSuspensionRaise` drops
-  0.015 / 0.030 / 0.050 m (lower ride height); anti-roll floors at
-  0.15 / 0.30 / 0.50 on cars whose stock `fAntiRollBarForce` is 0. Per-car
-  slider `susp_mult` x0.50.. (dyn max = ride-height/damping ceiling). Fields
-  live in the suspension handling block (PSIN class `0xBDAF2DC0`, resolved
-  through the class descriptor global `0x06C3C4F8`), stock captured per car,
-  re-asserted after Drift Setup add/remove rebuilds and at 4 Hz while fitted.
-- **Brake Bias upgrade (Handling tab + Mod Shop, F5/F6 slider).**
+- **Drift Suspension upgrade (Drift tab + Mod Shop, F5/F6 slider) - BROKEN in 0.5.0.**
+  Intended: `fSuspensionCompDamp` / `fSuspensionReboundDamp` /
+  `fAntiRollBarForce` x1.15 / 1.30 / 1.50 tiers (base $2,500) and
+  `fSuspensionRaise` drops 0.015 / 0.030 / 0.050 m (lower ride height);
+  per-car slider `susp_mult` x0.50... The 4 fields live in the suspension
+  handling block (PSIN class `0xBDAF2DC0`, descriptor global `0x06C3C4F8`),
+  but the block is not found in the live handling map (every apply reported
+  4 failed). In 0.5.0 it is marked **BROKEN**: the F5 row and F6 slider are
+  greyed out and not selectable, and the fields are no longer planned or
+  written, so applies no longer fail. Saved tiers/sliders are kept inactive
+  until the block lookup is fixed.
+- **Brake Bias upgrade (Drift tab + Mod Shop, F5/F6 slider).**
   `fBrakeBias` (drive block `0xEDF48412 + 0xB8`) x0.92 / 0.84 / 0.76 tiers
   (base $1,500): more rear trail-brake rotation. Per-car slider
   `brake_bias_mult` x0.50.. (dyn max = 1.0 / stock bias). Cars whose captured
@@ -91,6 +103,10 @@ Older history up to and including v0.3 is kept below and in
 
 ### Fixed
 
+- **Controller menu double presses:** D2D menu polling and the menu-shortcut
+  combos (`UI.input.combo`) now debounce pad release (2-3 polls) before a
+  press can fire again, so one physical controller press no longer fires two
+  moves/toggles. Keyboard input keeps its immediate release/edge behaviour.
 - **Reverse Only / Reverse delay (WIP item).**
   - Reverse input detection is now analog-aware: `PAD::GET_CONTROL_NORMAL`
     > 0.12 also counts alongside `PAD::IS_CONTROL_PRESSED` for the brake /

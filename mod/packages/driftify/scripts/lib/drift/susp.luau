@@ -17,12 +17,10 @@ S.BACKFILL = {
     "fAntiRollBarForce",
 }
 
+-- Drift Suspension is marked BROKEN in 0.5.0 (its 4 fields cannot be resolved
+-- in the live game), so only Brake Bias is applied/re-asserted for now.
 S.FIELDS = {
     "fBrakeBias",
-    "fSuspensionCompDamp",
-    "fSuspensionReboundDamp",
-    "fSuspensionRaise",
-    "fAntiRollBarForce",
 }
 
 -- Fill missing fields of an older saved stock capture in place with ONE batched
@@ -86,17 +84,14 @@ S.values = function(stock: any, bias_mult: number?, susp_mult: number?): { [stri
     }
 end
 
--- Adds the five fields to apply_profile's plan(name, value, lo, hi).
+-- Adds the active aux fields to apply_profile's plan(name, value, lo, hi).
+-- The 4 Drift Suspension fields stay skipped while it is marked BROKEN.
 S.plan = function(plan: any, p: any)
     local v = p.aux
     if type(v) ~= "table" then
         return
     end
     plan("fBrakeBias", v.fBrakeBias, 0.0, 1.0)
-    plan("fSuspensionCompDamp", v.fSuspensionCompDamp, 0.0, 20.0)
-    plan("fSuspensionReboundDamp", v.fSuspensionReboundDamp, 0.0, 40.0)
-    plan("fSuspensionRaise", v.fSuspensionRaise, -0.25, 0.10)
-    plan("fAntiRollBarForce", v.fAntiRollBarForce, 0.0, 10.0)
 end
 
 -- Re-assert the five fields on the live car (after Drift Setup rebuilds / the

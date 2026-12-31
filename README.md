@@ -3,13 +3,30 @@
 Discord: PimpinOverSimpin
 
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
-(Vodka Continued / LMB - LarpMoreBetter). Version **0.4.0**.
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.5.0**.
 
 Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small
 native helper plugin (`driftify-core.asi`). It does **not** patch
 `vise_core.dll`: the plugin runs on VISE's public C ABI and answers the Luau
 script's synchronous `driftify:rpc` host events.
 
+---
+
+## What's new in 0.5.0 (changes since v0.4.0) - Drift features
+
+- **Drift tab upgrades:** **Handbrake Force**, **Steering Lock**, **Drift Suspension**, **Brake Bias** and **Reinforced Chassis** now live in the **Drift** tab (F5 > Drift); Engine Power, Take-Off Acceleration, Top Speed, Brake Force and the Traction submenu stay in Handling.
+- **Drift Suspension is BROKEN:** marked **BROKEN**, greyed out and skipped by menu navigation (not selectable) in both the F5 Drift tab and the F6 Sliders page. It is not applied, so applies no longer report the 4 suspension fields as failed; existing saved tiers are kept but inactive until the plugin lookup is fixed. Brake Bias still applies normally.
+- **Steering Lock (new upgrade):** `fSteeringLock` x1.10 / x1.20 / x1.30 tiers (Drift tab + Mod Shop + F6 slider); multiplies the game's current steering base, so it stacks on the game's Drift Setup steering-lock raise, re-adopts that base when Drift Setup is added/removed, and re-asserts at 4 Hz.
+- **Brake Bias (new upgrade):** `fBrakeBias` x0.92 / 0.84 / 0.76 tiers (Drift tab + Mod Shop + F6 slider); more rear trail-brake rotation. Cars whose captured stock bias is 0 tune from 0.55 and restore 0 when removed.
+- **Tyre heat model + TYRES HUD card (optional, OFF by default):** enable in Options or Handling > Drift Assists > Tyre heat model. Tracks four wheel temperatures (FL/FR/RL/RR) from wheelspin, handbrake, sliding, braking and airflow; tyre grip is 0.90 cold, 1.0 at 70-100 C and fades to 0.84 (greasy) by 135 C. The TYRES card shows COLD / WARMING / OPTIMAL / HOT / GREASY and per-wheel temps (2 C buckets, max 4 updates/s), sits bottom-right above the speedometer (or bottom-right with the speedo hidden). Saved in `driftify_heat_v1`.
+- **Clutch Kick (new button):** bindable key (default **C**) and pad (default None) in Handling > Transmission; dumps a brief torque surge (~x1.75 peak, decaying to 1.0 over 0.55 s, 1.0 s cooldown) through the throttle controller power write. Works in every transmission mode, including from standstill.
+- **Shift Lock (new toggle):** Handling > Transmission. In **Manual** mode, high-speed downshifts (speed >= 7 m/s) are allowed up to 1.25x the rev limit and bite the rear tyres for ~0.28 s via `VEHICLE::SET_VEHICLE_HANDBRAKE`. In **Driftify Auto**, the Shift Down key is a one-shot Shift Lock (drops one gear for 1.0 s, predicted rpm <= 1.15x limit, rear bite) then Auto resumes. HUD shows KICK / SHIFT LOCK on the full card ASSIST line and flashes them on the compact card third line. Saved in `driftify_kick_v1`.
+- **Controller menu fix:** pad presses are debounced on release, so one physical press no longer fires two menu moves/toggles on the controller (menu navigation and the LB + D-Pad / LB/RB shortcuts); keyboard is unchanged.
+- **Drivetrain swap fixed (RWD / AWD / FWD):** now writes the per-wheel drive weights and driven flags (`CWheel+0x1188` drive data `+0x04`, `0x10` flag at `CWheel+0x1198`) alongside `fDriveBiasFront`, so the driven axle changes live while you stay in the car.
+- **Reverse Only / Reverse delay fixes:** analog-aware reverse input (light trigger/stick pull > 0.12 engages), the reverse clamp only engages when slow (< 3 m/s) or rolling backwards (brakes stay brakes at forward speed) and is re-asserted every 0.5 s while held; WIP labels removed.
+- **Take-Off Acceleration / Top Speed fix:** final drive is written as `(stock x Take-Off) / (1 + top-speed pct / 100)` and Stock Auto runs the final-drive watcher at 4 Hz even with the speedometer hidden; WIP labels removed.
+- **Kerosene drivetrain hand-off fix:** 4 Hz state poll, transient RPC failures keep the last state, and Driftify's final-drive watcher pauses while Kerosene's Drivetrain & Sound is active and re-arms on resume; WIP labels removed.
+- **Review polish:** heat/HUD redraw throttling (2 C buckets, max 4/s), heat OFF fast paths, cached unheated grip targets, 4 Hz grip re-assert, profile builder moved to `drift/profile.luau`, stock backfill batched into one `get_many`, plugin 0.3.4 (48-hash `get_many`/`set_many`, 2048-byte RPC buffer).
 ---
 
 ## Layout
@@ -29,7 +46,7 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 | `tools\build_release.ps1` | Builds the release share package `dist\Driftify-Mod.zip` (attached to GitHub releases) |
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
-| `CHANGELOG.md` | v0.4.0 lists only the differences from v0.3; older history follows below |
+| `CHANGELOG.md` | v0.5.0 lists only the differences from v0.4; older history follows below |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
 
 The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
@@ -130,7 +147,7 @@ open Driftify.
   (stock = 1.00), High-Speed Traction x0-2000, Front Grip x0-2000, Rear Grip
   bias -3..+3 (x0.50-1.75), Take-Off Acceleration, Top Speed +0-100%, Steering
   Lock x0.50.. (multiplies the game base incl. the Drift Setup raise), Drift
-  Suspension x0.50.. (damper damping + anti-roll, lowers ride height), Brake
+  Suspension x0.50.. (BROKEN/disabled in 0.5.0), Brake
   Bias x0.50.. (front share; below 1.00 = more rear trail-brake), Brake Force,
   Handbrake Force and Reinforced Chassis deformation x0-10. Absolute
   sliders run to the plugin field limits; multiplier sliders top out at the
@@ -230,34 +247,34 @@ open Driftify.
   metre, Angle bonus max, Distance mult cap and Trick bonus scale, plus a
   Trick bonuses toggle. Changes apply on the next sample and are saved in
   `driftify_scoring_v1`.
-- Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
-  **Engine Power** (x1.4/1.9/2.5), **Take-Off Acceleration** (final drive
-  x1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier - same
-  top speed, more wheel torque; leaves the gearbox on Stock Auto), **Top Speed** (+8/16/25% plus max flat
-  vel x1.096/1.192/1.30), **Steering Lock** (`fSteeringLock` x1.10/1.20/1.30;
-  multiplies the game's current steering base, so it stacks on the steering-lock
-  raise from the game's Drift Setup item), **Drift Suspension** (damping
-  `fSuspensionCompDamp`/`fSuspensionReboundDamp` and `fAntiRollBarForce`
-  x1.15/1.30/1.50, ride height `fSuspensionRaise` drops 0.015/0.030/0.050 m;
-  anti-roll floors at 0.15/0.30/0.50 on cars whose stock bar force is 0),
+- Upgrades (per specific car, 3 tiers each, unconditional unless noted):
+  **Drift tab:** **Handbrake Force** (`fHandBrakeForce` x1.25/1.60/2.00),
+  **Steering Lock** (`fSteeringLock` x1.10/1.20/1.30; multiplies the game's
+  current steering base, so it stacks on the steering-lock raise from the game's
+  Drift Setup item), **Drift Suspension** (**BROKEN in 0.5.0**: greyed out,
+  skipped by navigation and not applied; saved tiers stay inactive until fixed),
   **Brake Bias** (`fBrakeBias` x0.92/0.84/0.76; more rear trail-brake rotation,
-  cars with stock bias 0 tune from 0.55 and restore 0 when removed), **Brake
-  Force** (`fBrakeForce` x1.15/1.30/1.50), **Handbrake Force**
-  (`fHandBrakeForce` x1.25/1.60/2.00), **Reinforced Chassis**
-  (`fDeformationScale` x0.75/0.50/0.25). Traction submenu: **Low-Speed Traction**
-  (launch wheelspin x0.50/0.20/0), **High-Speed Traction** (all tyres
-  x1.40/1.5625/1.75), **Front Grip** (front-axle tyres x1.20/1.45/1.75) and
-  **Rear Grip** (rear-axle tyres x1.20/1.45/1.75; its slider is the signed bias
-  -3..+3: x0.50/0.65/0.80/1.00/1.20/1.45/1.75). All tyre fields work through the
-  same stock capture / apply / revert pipeline, so Reset car to stock restores them.
+  cars with stock bias 0 tune from 0.55 and restore 0 when removed) and
+  **Reinforced Chassis** (`fDeformationScale` x0.75/0.50/0.25).
+  **Handling tab:** **Engine Power** (x1.4/1.9/2.5), **Take-Off Acceleration**
+  (final drive x1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same
+  multiplier - same top speed, more wheel torque; leaves the gearbox on Stock
+  Auto), **Top Speed** (+8/16/25% plus max flat vel x1.096/1.192/1.30) and
+  **Brake Force** (`fBrakeForce` x1.15/1.30/1.50). **Traction submenu (Handling):**
+  **Low-Speed Traction** (launch wheelspin x0.50/0.20/0), **High-Speed Traction**
+  (all tyres x1.40/1.5625/1.75), **Front Grip** (front-axle tyres
+  x1.20/1.45/1.75) and **Rear Grip** (rear-axle tyres x1.20/1.45/1.75; its
+  slider is the signed bias -3..+3: x0.50/0.65/0.80/1.00/1.20/1.45/1.75).
+  All tyre fields work through the same stock capture / apply / revert
+  pipeline, so Reset car to stock restores them.
 - Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item (which
   itself raises the game's steering lock; the Steering Lock upgrade multiplies
   on top of that raised base). **T2** adds the game's reduce-grip flag
   (`SET_VEHICLE_REDUCE_GRIP`, lower grip). **T3** keeps reduce-grip and adds the
   1.2x engine power tune; Steering Lock stays active across Drift Setup
-  add/remove (the stock base is refreshed automatically), and Drift Suspension
-  and Brake Bias are re-asserted after the Drift Setup rebuild (and at 4 Hz
-  while fitted). Drift
+  add/remove (the stock base is refreshed automatically), and Brake Bias is
+  re-asserted after the Drift Setup rebuild (and at 4 Hz while fitted).
+  Drift Suspension is BROKEN/disabled in 0.5.0. Drift
   Kit no longer takes over inputs or changes the default transmission mode;
   Stock Auto stays the default for cars with no saved mode.
 - Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /
@@ -403,7 +420,7 @@ powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
 ```
 
 The release zip is attached as the `Driftify-Mod.zip` asset of the named GitHub
-release (`v0.4` for version 0.4.0).
+release (`v0.5` for version 0.5.0).
 
 ---
 
@@ -421,7 +438,7 @@ release (`v0.4` for version 0.4.0).
 - **Release versions drive the update notice:** bump `version` in
   `mod\packages\driftify\vise.mod.json` when publishing a release. The script
   sends that version with the `update_check` RPC; the latest non-prerelease
-  GitHub release tag (for example `v0.4.0`) is compared numerically against it.
+  GitHub release tag (for example `v0.5.0`) is compared numerically against it.
   The `unstable` rolling pre-release is ignored so unstable users are not
   nagged. For local testing, set `DRIFTIFY_UPDATE_URL` to an `http(s)` URL that
   returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) â€” this
@@ -445,14 +462,14 @@ release (`v0.4` for version 0.4.0).
   drive data shared by cars of the same model, so while a swap is active other
   cars of that model nearby drive the same way; the stock weights/flags are
   restored when you reset/revert the car or switch to another vehicle.
-- **WIP fixes pending in-game verification:** Reverse Only timing (analog
-  reverse detection + 0.5 s clamp re-assert), Take-Off Acceleration / Top
-  Speed final drive (deterministic divisor + Stock Auto watcher poll) and
-  the Kerosene hand-off (4 Hz poll, transient-failure hold, final-drive watch
-  suspend/resume) are fixed in code and offline-verified only so far.
-- **New features pending in-game verification:** Steering Lock, Drift
-  Suspension, Brake Bias, Tyre heat model + TYRES HUD card, Clutch Kick and
-  Shift Lock.
+- **Drift Suspension is BROKEN in 0.5.0:** the game's 4 suspension fields
+  cannot be resolved through the live handling map yet, so the Drift tab row
+  and F6 slider are greyed out, marked BROKEN, skipped by menu navigation and
+  not applied. Existing saved suspension tiers/sliders are kept but inactive;
+  Brake Bias and all other upgrades still apply normally.
+- **Still to verify in-game after 0.5.0:** Shift Lock trigger conditions
+  (Manual or Driftify Auto, speed >= 7 m/s, gear above 1), Brake Force /
+  Handbrake Force tiers and the remaining Tune-page sliders.
 
 ---
 

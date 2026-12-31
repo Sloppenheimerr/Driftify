@@ -132,7 +132,7 @@ U.list = {
         id = "handbrake_force",
         label = "Handbrake Force",
         short = "Handbrake",
-        tab = "handling",
+        tab = "drift",
         base = 1500,
         desc = "Handbrake force x1.25/1.60/2.00 (stronger rear lock).",
         stages = {
@@ -145,7 +145,7 @@ U.list = {
         id = "steering_lock",
         label = "Steering Lock",
         short = "Steer Lock",
-        tab = "handling",
+        tab = "drift",
         base = 2000,
         desc = "Steering lock x1.10/1.20/1.30 (countersteer authority); stacks on the Drift Setup raise.",
         stages = {
@@ -158,9 +158,10 @@ U.list = {
         id = "drift_suspension",
         label = "Drift Suspension",
         short = "Drift Susp",
-        tab = "handling",
+        tab = "drift",
         base = 2500,
-        desc = "Lower ride height; damper damping + anti-roll x1.15/1.30/1.50 (calmer weight transfer).",
+        broken = true,
+        desc = "BROKEN: suspension fields cannot be written in this build; disabled until fixed.",
         stages = {
             { susp_mult = 1.15 },
             { susp_mult = 1.30 },
@@ -171,7 +172,7 @@ U.list = {
         id = "brake_bias",
         label = "Brake Bias",
         short = "Brake Bias",
-        tab = "handling",
+        tab = "drift",
         base = 1500,
         desc = "Front brake bias x0.92/0.84/0.76 (more rear trail-brake rotation).",
         stages = {
@@ -184,7 +185,7 @@ U.list = {
         id = "chassis",
         label = "Reinforced Chassis",
         short = "Chassis",
-        tab = "handling",
+        tab = "drift",
         base = 1500,
         desc = "Crash deformation x0.75/0.50/0.25 (stronger body).",
         stages = {
@@ -214,7 +215,7 @@ U.defs = {
     { id = "steering_lock", label = "Steering Lock", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "steer_mult", desc = "Steering lock multiplier x stock (countersteer authority; slider top = max). Stacks on the Drift Setup raise." },
     { id = "brake_force", label = "Brake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_mult", desc = "Brake force multiplier x stock (slider top = max)." },
     { id = "handbrake_force", label = "Handbrake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "handbrake_mult", desc = "Handbrake force multiplier x stock (slider top = max)." },
-    { id = "drift_suspension", label = "Drift Suspension", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "susp_mult", desc = "Damper damping + anti-roll x stock; lowers ride height as it stiffens (slider top = max)." },
+    { id = "drift_suspension", label = "Drift Suspension", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "susp_mult", broken = true, desc = "BROKEN: suspension fields cannot be written in this build; disabled until fixed." },
     { id = "brake_bias", label = "Brake Bias", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_bias_mult", desc = "Front brake bias x stock: below 1.00 = more rear trail-brake rotation (slider top = max)." },
     { id = "chassis", label = "Crash Deformation", min = 0.0, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "deform_mult", desc = "Body deformation x stock: 0 = indestructible, 1.00 = stock, 10 = flimsy." },
 }

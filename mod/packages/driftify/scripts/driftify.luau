@@ -1,5 +1,5 @@
 --!strict
--- driftify.luau v0.4.0 (VISE / GTA VI 1.0.2.1)
+-- driftify.luau v0.5.0 (VISE / GTA VI 1.0.2.1)
 -- Per-car tiered Drift & Handling upgrades, Direct2D side-menu GUI, live car
 -- stats, editable prices, and debug probes.
 --
@@ -43,6 +43,14 @@ local d2d_next_repeat: { [string]: number } = {}
 local d2d_pressed: { [string]: boolean } = {}
 local d2d_native_cache: { [number]: boolean } = {}
 local d2d_native_tick = -1
+-- A pad button sampled once per game frame can flicker up for a tick around
+-- the press/release edge; keep a pad press alive through a short release so
+-- one physical press never fires two menu actions. Keyboard reads never wait.
+local D2D_PAD_RELEASE = 2
+local d2d_release: { [string]: number } = {}
+local d2d_pad_held: { [string]: boolean } = {}
+local d2d_combo_release: { [string]: number } = {}
+local d2d_combo_pad: { [string]: boolean } = {}
 
 local D2D_ACTIONS = { "up", "down", "left", "right", "accept", "back", "alt", "extra", "tab_left", "tab_right" }
 local D2D_REPEATS: { [string]: boolean } = { up = true, down = true, left = true, right = true }
@@ -90,7 +98,7 @@ local function d2d_game_held(hash: number): boolean
     return out
 end
 
-local function d2d_action_down(action: string): boolean
+local function d2d_action_down(action: string): (boolean, boolean)
     local inp = (vise :: any).input
     -- Keyboard first: the keyboard-to-pad mapper also presses pad buttons.
     for _, k in ipairs(D2D_KEYS[action]) do
@@ -98,14 +106,14 @@ local function d2d_action_down(action: string): boolean
             local ok, down = pcall(inp.is_down, k)
             if ok and down == true then
                 d2d_device = "keyboard"
-                return true
+                return true, false
             end
         end
     end
     for _, h in ipairs(D2D_READ[action]) do
         if d2d_game_held(h) then
             d2d_device = "pad"
-            return true
+            return true, true
         end
     end
     if type(inp) == "table" and type(inp.pad_is_down) == "function" then
@@ -113,7 +121,7 @@ local function d2d_action_down(action: string): boolean
             local ok, down = pcall(inp.pad_is_down, b)
             if ok and down == true then
                 d2d_device = "pad"
-                return true
+                return true, true
             end
         end
         if (action == "up" or action == "down" or action == "left" or action == "right")
@@ -125,17 +133,36 @@ local function d2d_action_down(action: string): boolean
             if (action == "up" and ly > 0.6) or (action == "down" and ly < -0.6)
                 or (action == "left" and lx < -0.6) or (action == "right" and lx > 0.6) then
                 d2d_device = "pad"
-                return true
+                return true, true
             end
         end
     end
-    return false
+    return false, false
 end
 
 local function d2d_poll(dt: number)
     table.clear(d2d_pressed)
     for _, action in ipairs(D2D_ACTIONS) do
-        local down = d2d_action_down(action)
+        local raw, is_pad = d2d_action_down(action)
+        local down = raw
+        if raw then
+            if is_pad then
+                d2d_pad_held[action] = true
+                d2d_release[action] = 0
+            else
+                d2d_pad_held[action] = false
+                d2d_release[action] = nil
+            end
+        elseif d2d_pad_held[action] and d2d_held[action] ~= nil then
+            local n = (d2d_release[action] or 0) + 1
+            if n <= D2D_PAD_RELEASE then
+                d2d_release[action] = n
+                down = true
+            else
+                d2d_pad_held[action] = false
+                d2d_release[action] = nil
+            end
+        end
         if down then
             local t = d2d_held[action]
             if t == nil then
@@ -145,7 +172,7 @@ local function d2d_poll(dt: number)
             else
                 t += dt
                 d2d_held[action] = t
-                if D2D_REPEATS[action] and t >= d2d_next_repeat[action] then
+                if raw and D2D_REPEATS[action] and t >= d2d_next_repeat[action] then
                     d2d_pressed[action] = true
                     d2d_next_repeat[action] = t + (if t > 1.6 then 0.045 else 0.085)
                 end
@@ -178,6 +205,7 @@ local d2d_toggles: { [string]: boolean } = {}
 
 function UI.input.combo(id: string, key: string?, pad: { string }?): boolean
     local down = false
+    local pad_src = false
     local inp = (vise :: any).input
     if key ~= nil and type(inp) == "table" and type(inp.is_down) == "function" then
         local ok, held = pcall(inp.is_down, key)
@@ -210,8 +238,25 @@ function UI.input.combo(id: string, key: string?, pad: { string }?): boolean
         end
         if all then
             down = true
+            pad_src = true
             d2d_device = "pad"
         end
+    end
+    if down then
+        d2d_combo_pad[id] = pad_src
+        d2d_combo_release[id] = 0
+    elseif d2d_toggles[id] == true and d2d_combo_pad[id] == true then
+        local n = (d2d_combo_release[id] or 0) + 1
+        if n <= D2D_PAD_RELEASE then
+            d2d_combo_release[id] = n
+            down = true
+        else
+            d2d_combo_pad[id] = false
+            d2d_combo_release[id] = nil
+        end
+    else
+        d2d_combo_pad[id] = false
+        d2d_combo_release[id] = nil
     end
     local was = d2d_toggles[id] == true
     d2d_toggles[id] = down
@@ -287,7 +332,7 @@ function UI.info(label: string, text: string?, opts: any): any
 end
 
 local function d2d_selectable(r: any): boolean
-    return r ~= nil and not r.hidden and r.kind ~= "header" and r.kind ~= "info"
+    return r ~= nil and not r.hidden and r.disabled ~= true and r.kind ~= "header" and r.kind ~= "info"
 end
 
 local D2DList = {}
@@ -1088,6 +1133,7 @@ type Upgrade = {
     base: number,
     desc: string,
     stages: { Stage },
+    broken: boolean?,
 }
 
 local Upgrades = require("@/drift/upgrades")
@@ -1322,14 +1368,6 @@ local SPENT = 0
 local TIERS: { [string]: { [string]: number } } = {}
 local STOCK: { [string]: { [string]: number } } = {}
 
--- Absolute handling profile builder lives in drift/profile.luau (pure, module-tested).
-local Profile: any = require("@/drift/profile")
-local PROFILE_CTX = { stock = STOCK, cfg = CFG, upgrades = UPGRADES, slide = SLIDE, grip_sets = GRIP_SETS,
-    sliders = Sliders, upgrades_data = Upgrades, susp = Susp }
-local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: { [string]: number }, no_options: boolean?): { [string]: any }
-    return Profile.build(PROFILE_CTX, car_key, model_hex, tiers, no_options)
-end
-
 -- The stock front traction bias (fTractionBias) of one specific car.
 local function front_bias_stock(car_key: string?): number
     local st = if car_key ~= nil then STOCK[car_key] else nil
@@ -1557,6 +1595,14 @@ Throttle.tech = Kick -- Clutch Kick torque surge + Shift Lock flags
 local DriftUI = require("@/drift/ui")
 local Sliders = require("@/drift/sliders")
 local Teleport = require("@/drift/teleport")
+
+-- Absolute handling profile builder lives in drift/profile.luau (pure, module-tested).
+local Profile: any = require("@/drift/profile")
+local PROFILE_CTX = { stock = STOCK, cfg = CFG, upgrades = UPGRADES, slide = SLIDE, grip_sets = GRIP_SETS,
+    sliders = Sliders, upgrades_data = Upgrades, susp = Susp }
+local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: { [string]: number }, no_options: boolean?): { [string]: any }
+    return Profile.build(PROFILE_CTX, car_key, model_hex, tiers, no_options)
+end
 local club_elapsed = 0.0
 
 -- Drift HUD panel: live combo while sliding, then the banked / rank-up summary.
@@ -3727,7 +3773,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     end
     plan("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
     plan("fBrakeForce", p.brake_force, 0.0, 100.0)
-    Susp.plan(plan, p) -- fBrakeBias + 4 Drift Suspension fields
+    Susp.plan(plan, p) -- fBrakeBias (Drift Suspension paused as BROKEN)
     plan("fDeformationScale", p.deform_scale, 0.0, 10.0)
     plan("fHandBrakeForce", p.handbrake_force, 0.0, 100.0)
     local fd_field = p.final_drive
@@ -4167,7 +4213,8 @@ local function sync_ui_from_tiers()
         local lvl = tiers[u.id] or 0
         if r ~= nil then
             r.label = u.short
-            r.badge = if lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1))
+            r.disabled = u.broken == true
+            r.badge = if u.broken then "BROKEN" elseif lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1))
             r.desc = u.desc
         end
     end
@@ -4353,6 +4400,11 @@ end
 -- Actions
 
 local function buy_tier(u: Upgrade)
+    if u.broken then
+        set_status(string.format("%s is BROKEN in this build", u.short))
+        popup("Broken upgrade", u.label .. " is broken in this build (disabled until fixed).")
+        return
+    end
     local veh = get_current_vehicle()
     if veh == nil then
         set_status("Not in a vehicle")
@@ -4516,8 +4568,9 @@ local function make_tier_rows(tab: string): { any }
                 buy_tier(u)
             end, {
                 id = u.id,
-                badge = if lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1)),
+                badge = if u.broken then "BROKEN" elseif lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1)),
                 desc = u.desc,
+                disabled = u.broken == true,
             }))
         end
     end
@@ -5618,16 +5671,22 @@ CFG.sync_sliders_ui = function()
     for _, d in ipairs(SLIDE.defs) do
         local r = list:get("sl_" .. d.id)
         if r ~= nil then
+            r.disabled = d.broken == true
+            r.label = if d.broken then d.label .. " [BROKEN]" else d.label
             -- Slider top = the multiplier that hits the plugin's hard field limit
             -- for this car (drift/sliders.luau dyn_max).
             r.max = Sliders.dyn_max(d, if mkey ~= nil then STOCK[mkey] else nil, GRIP_SETS.all, GRIP_SETS.defaults)
             r.value = math.clamp(SLIDE.value_of(mkey, CUR_TIERS, d), d.min, r.max)
-            r.desc = d.desc .. (if SLIDE.override_of(mkey, d.id) ~= nil then " [custom]" else " [tier]")
+            r.desc = if d.broken then d.desc
+                else d.desc .. (if SLIDE.override_of(mkey, d.id) ~= nil then " [custom]" else " [tier]")
         end
     end
 end
 
 CFG.on_slider_change = function(d: any, v: number)
+    if d.broken then
+        return
+    end
     local val = SLIDE.snap(d, v)
     local row = if CFG.tune_page ~= nil then CFG.tune_page.tabs[1].list:get("sl_" .. d.id) else nil
     if row ~= nil then
@@ -5675,10 +5734,10 @@ CFG.make_slider_rows = function(): { any }
         UI.info("Car", "Not in a vehicle", { id = "sl_car", desc = "Per-car custom tune; sliders override tiers." }),
     }
     for _, d in ipairs(SLIDE.defs) do
-        table.insert(rows, UI.slider(d.label, {
+        table.insert(rows, UI.slider(if d.broken then d.label .. " [BROKEN]" else d.label, {
             id = "sl_" .. d.id,
             min = d.min, max = d.max, step = d.step, value = d.default,
-            format = d.fmt, desc = d.desc,
+            format = d.fmt, desc = d.desc, disabled = d.broken == true,
         }, function(v: number)
             CFG.on_slider_change(d, v)
         end))
@@ -5861,7 +5920,7 @@ HUD.boot = {
     update = nil,
     update_pending = false,
     update_shown = false,
-    version = "0.4.0",
+    version = "0.5.0",
     facts = {
         core_ok = false, core_ver = "",
         lab_ok = 0, lab_fail = 0,
@@ -6093,7 +6152,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded v0.4.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.5.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms_parts = 0
         local ms_ready = false
@@ -6546,8 +6605,8 @@ vise.on_tick(function(dt: number)
                 local ov = CFG.slider_overrides[CFG.cur_mkey]
                 local steer_on = (CUR_TIERS.steering_lock or 0) > 0 or (CUR_TIERS.drift_kit or 0) > 0
                     or (ov ~= nil and ov.steering_lock ~= nil)
-                local aux_on = (CUR_TIERS.drift_suspension or 0) > 0 or (CUR_TIERS.brake_bias or 0) > 0
-                    or (ov ~= nil and (ov.drift_suspension ~= nil or ov.brake_bias ~= nil))
+                local aux_on = (CUR_TIERS.brake_bias or 0) > 0
+                    or (ov ~= nil and ov.brake_bias ~= nil)
                 local grip_on = Heat.enabled or (CUR_TIERS.high_traction or 0) > 0
                     or (CUR_TIERS.front_tyre_grip or 0) > 0 or (CUR_TIERS.rear_grip or 0) > 0
                     or (ov ~= nil and (ov.high_traction ~= nil or ov.front_tyre_grip ~= nil or ov.rear_grip ~= nil))
