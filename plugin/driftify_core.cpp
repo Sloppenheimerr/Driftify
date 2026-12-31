@@ -54,7 +54,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.3";
+constexpr const char* kPluginVersion = "0.3.4";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -2103,7 +2103,7 @@ void handle_rpc(std::string_view payload_view) noexcept
             respond_id_ok(id, false);
             return;
         }
-        char out[1024]{};
+        char out[2048]{}; // get_many/set_many accept up to 48 hashes (was 32/1024)
 
         if (op == "now") {
             // Monotonic millisecond clock for the script's hitch profiling.
@@ -2411,7 +2411,7 @@ void handle_rpc(std::string_view payload_view) noexcept
                 return;
             }
             std::vector<uint32_t> hashes;
-            if (!parse_u32_list(fs, hashes, 32u)) {
+            if (!parse_u32_list(fs, hashes, 48u)) {
                 respond_id_ok(id, false);
                 return;
             }
@@ -2460,7 +2460,7 @@ void handle_rpc(std::string_view payload_view) noexcept
             }
             std::vector<uint32_t> hashes;
             std::vector<float> values;
-            if (!parse_u32_list(fs, hashes, 32u) || !parse_f32_list(vs_text, values, hashes.size())) {
+            if (!parse_u32_list(fs, hashes, 48u) || !parse_f32_list(vs_text, values, hashes.size())) {
                 respond_id_ok(id, false);
                 return;
             }

@@ -72,7 +72,19 @@ function H.apply_live(hud: any, cfg: any, sc: any, run: any, clock: number, thr_
         l2 = next_line
         l3 = ""
     else
-        l3 = if trick_now then "TRICK " .. tostring(run.trick_label) else next_line
+        -- Compact card: a live KICK / SHIFT LOCK flash takes the third line
+        -- (otherwise the trick name or the next multiplier target).
+        local flash = ""
+        if thr_status ~= nil then
+            if thr_status.kick and thr_status.lock then
+                flash = "KICK + SHIFT LOCK"
+            elseif thr_status.kick then
+                flash = "KICK"
+            elseif thr_status.lock then
+                flash = "SHIFT LOCK"
+            end
+        end
+        l3 = if flash ~= "" then flash elseif trick_now then "TRICK " .. tostring(run.trick_label) else next_line
         l1 = string.format("Slip %.0f deg  |  Angle x%.2f", run.cur_slip, run.angle_mult)
         l2 = string.format("%.0f m slid  |  %.1f s  |  Dist x%.1f", run.combo_dist, run.combo_time, m)
     end

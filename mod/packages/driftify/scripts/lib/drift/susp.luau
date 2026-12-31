@@ -25,17 +25,29 @@ S.FIELDS = {
     "fAntiRollBarForce",
 }
 
--- Fill missing fields of an older saved stock capture in place.
--- get(veh, name) reads one live handling field. Returns true when it changed.
-S.backfill = function(get: any, veh: any, target: any): boolean
-    local added = false
+-- Fill missing fields of an older saved stock capture in place with ONE batched
+-- read: get_many(veh, names) -> { [name]: value } | nil (CFG.get_handling_many).
+-- Returns true when something was filled in.
+S.backfill = function(get_many: any, veh: any, target: any): boolean
+    local missing: { string } = {}
     for _, name in ipairs(S.BACKFILL) do
         if target[name] == nil then
-            local v = get(veh, name)
-            if v ~= nil then
-                target[name] = v
-                added = true
-            end
+            table.insert(missing, name)
+        end
+    end
+    if #missing == 0 then
+        return false
+    end
+    local got = get_many(veh, missing)
+    if got == nil then
+        return false
+    end
+    local added = false
+    for _, name in ipairs(missing) do
+        local v = got[name]
+        if v ~= nil then
+            target[name] = v
+            added = true
         end
     end
     return added

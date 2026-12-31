@@ -159,7 +159,10 @@ end
 
 -- Called from DRIVE.update when a Manual downshift is applied: bite the rear
 -- tyres briefly through the game handbrake native, like a real shift lock.
-K.on_downshift = function(veh: any, speed: number, from_g: number?, to_g: number?): boolean
+K.on_downshift = function(veh: any, speed: number, from_g: number?, to_g: number?, clock: number?): boolean
+    if type(clock) == "number" and clock == clock then
+        K.clock = clock -- exact lock timing regardless of the 20 Hz sample phase
+    end
     if not K.shift_lock or veh == nil then
         return false
     end

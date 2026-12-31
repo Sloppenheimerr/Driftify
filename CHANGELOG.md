@@ -83,9 +83,11 @@ Older history up to and including v0.3 is kept below and in
   (Drivetrain helpers), `drift\steer.luau` (Steering Lock helper),
   `drift\susp.luau` (Drift Suspension + Brake Bias + stock backfill),
   `drift\heat.luau` (tyre heat model + toggle row), `drift\hud.luau` (HUD
-  payload emit moved here), `drift\kick.luau` (Clutch Kick + Shift Lock) and
-  `drift\summary.luau` (APPLY log summary) to keep the entry script under
-  VISE's 262,144-byte source limit (entry now 261,651 B, 493 B headroom).
+  payload emit moved here), `drift\kick.luau` (Clutch Kick + Shift Lock),
+  `drift\profile.luau` (handling profile builder moved out of the entry
+  script) and `drift\summary.luau` (APPLY log summary) to keep the entry
+  script under VISE's 262,144-byte source limit (entry now 257,705 B,
+  4,439 B headroom).
 
 ### Fixed
 
@@ -135,9 +137,59 @@ Older history up to and including v0.3 is kept below and in
   RWD stops driving the front wheels immediately, without re-entering the car.
   The Drivetrain menu rows no longer carry the WIP label.
 
+### Optimized / polished (review pass)
+
+- **TYRES card redraw cost:** displayed temps are bucketed to 2 C and
+  refreshed at most 4 times/s (state/visibility changes apply at once), so the
+  overlay pane no longer redraws for every degree while the tyres heat up
+  (about 52-57 redraws in a 20 s drift instead of ~73+ with per-degree
+  redraws). The card now sits bottom-right when the speedometer is hidden
+  (previously it kept the gap where the speedo would be).
+- **Heat model OFF fast paths:** with the model disabled the 20 Hz `Heat.step`
+  returns immediately once the card is hidden, and `Heat.apply` skips its
+  8-field read when the same base table is already known clean (repeated
+  `apply_profile` calls). Enabling/entering still resends once. `force=true`
+  is used by the 4 Hz re-assert.
+- **Tyre grip fields are re-asserted at 4 Hz** (while the heat model or a grip
+  tier/slider is active) so an async handling rebuild (e.g. Drift Setup
+  add/remove) cannot silently drop the profile's tyre targets / heat factor.
+- **New-car heat reset:** entering a car calls `Heat.enter(vk)` before any
+  profile apply and invalidates the cached unheated grip targets, so a new car
+  never gets the previous car's heat factor for a tick.
+- **Cached unheated grip targets:** `apply_profile` stores
+  `CFG.cur_grip = p.grip_values`; the 20 Hz heat write and 4 Hz re-assert use
+  it instead of rebuilding the whole profile (`profile_from_tiers`) on every
+  heat change. The profile builder itself moved to `drift\profile.luau`
+  (pure data, covered by a new `profile_sim.luau`), freeing ~5.5 KB of entry
+  script room for these hooks.
+- **Tyre heat tuning:** rolling/throttle baseline heat + slightly softer
+  airflow cooling (cool = 0.008 + 0.0012 x m/s): gentle driving now settles
+  around 60-75 C (WARMING/OPTIMAL) instead of staying near 46 C cold; a 20 s
+  drift reaches ~82 C front / ~118 C rear (GREASY) as before. State labels:
+  COLD < 58, WARMING < 70, OPTIMAL >= 70, HOT > 100, GREASY >= 112 (hottest
+  tyre decides HOT/GREASY). The toggle row is also in F5 > Handling > Drift
+  Assists, not only Options.
+- **Reverse Only gating:** the reverse clamp is now only forced when the car
+  is slow (< 3 m/s) or already rolling backwards; at forward speed the
+  brake/reverse input stays a normal brake (prevents the gearbox being clamped
+  to gear 0 at 60 m/s). `reverse_held` checks both digital hashes before the
+  analog fallback (fewer native calls when idle).
+- **Shift Lock one-shot in Driftify Auto:** with Shift Lock ON, pressing the
+  manual Shift Down key in Driftify Auto drops one gear for 1.0 s (predicted
+  rpm <= 1.15x limit) while biting the rear tyres, then Auto resumes. The
+  compact drift card's third line now flashes `KICK` / `SHIFT LOCK` (the full
+  card keeps the ASSIST line). `Kick.on_downshift` receives the exact script
+  clock (removes the 20 Hz timing jitter on lock release).
+- **Stock migration batching:** `Susp.backfill` now collects missing fields and
+  reads them in ONE `get_handling_many` call (was up to 7 single `get` RPCs on
+  first visit of an old save).
+- **Plugin 0.3.4:** `get_many` / `set_many` accept up to 48 hashes (was 32) and
+  the RPC response buffer is 2048 bytes (was 1024) - `APPLIED_FIELDS` is
+  already 24. Harness test covers a 40-hash `get_many`.
+
 ### Changed
 
-- `driftify-core` plugin version 0.3.3 (0.3.2 fields: `drive_layout` RPC;
+- `driftify-core` plugin version 0.3.4 (0.3.3: TYRES HUD card; 0.3.2 fields: `drive_layout` RPC;
   `fSteeringLock` at drive-block +0x08, `fBrakeBias` at +0xB8, and
   `fSuspensionCompDamp` / `fSuspensionReboundDamp` / `fSuspensionRaise` /
   `fAntiRollBarForce` in the suspension block class `0xBDAF2DC0`; `gear`

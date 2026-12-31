@@ -2354,10 +2354,12 @@ private:
             // Tyre temperatures: stacked just above the speedometer (bottom-right).
             const UINT tyres_w = static_cast<UINT>(std::lround(300.0f * s));
             const UINT tyres_h = static_cast<UINT>(std::lround(92.0f * s));
+            // Above the speedometer when it is shown, otherwise bottom-right.
+            const LONG tyres_up = static_cast<LONG>(tyres_h) +
+                                  (speed_vis ? (static_cast<LONG>(speed_h) + std::lround(8.0f * s)) : 0);
             const POINT tyres_pos{
                 static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(tyres_w)),
-                static_cast<LONG>(gw.origin.y + gw.size.cy - std::lround(margin) - static_cast<LONG>(speed_h) -
-                                  std::lround(8.0f * s) - static_cast<LONG>(tyres_h))};
+                static_cast<LONG>(gw.origin.y + gw.size.cy - std::lround(margin) - tyres_up)};
             render_pane(tyres, tyres.model, tyres_w, tyres_h, tyres_pos);
 
             // Startup / update notice: top-centre, same top margin as the drift card.

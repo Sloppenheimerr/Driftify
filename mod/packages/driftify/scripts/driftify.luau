@@ -1322,6 +1322,14 @@ local SPENT = 0
 local TIERS: { [string]: { [string]: number } } = {}
 local STOCK: { [string]: { [string]: number } } = {}
 
+-- Absolute handling profile builder lives in drift/profile.luau (pure, module-tested).
+local Profile: any = require("@/drift/profile")
+local PROFILE_CTX = { stock = STOCK, cfg = CFG, upgrades = UPGRADES, slide = SLIDE, grip_sets = GRIP_SETS,
+    sliders = Sliders, upgrades_data = Upgrades, susp = Susp }
+local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: { [string]: number }, no_options: boolean?): { [string]: any }
+    return Profile.build(PROFILE_CTX, car_key, model_hex, tiers, no_options)
+end
+
 -- The stock front traction bias (fTractionBias) of one specific car.
 local function front_bias_stock(car_key: string?): number
     local st = if car_key ~= nil then STOCK[car_key] else nil
@@ -2248,172 +2256,6 @@ local function stock_num(stock: { [string]: number }?, field: string, fallback: 
     return fallback
 end
 
--- Builds the absolute profile for one specific car from its own stock capture,
--- per-car Front Grip value and tiers.
-local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: { [string]: number }, no_options: boolean?): { [string]: any }
-    local stock = if car_key ~= nil then STOCK[car_key] else nil
-    if stock == nil and model_hex ~= nil then
-        stock = STOCK[model_hex]
-    end
-    local s_max_vel = stock_num(stock, "fInitialDriveMaxFlatVel", 150.0)
-    local s_bias = stock_num(stock, "fDriveBiasFront", 0.5)
-    local s_traction = stock_num(stock, "fLowSpeedTractionLossMult", 1.0)
-    local s_final_drive = stock_num(stock, "fFinalDriveRatio", 3.5)
-    local s_brake = stock_num(stock, "fBrakeForce", 1.0)
-    local s_handbrake = stock_num(stock, "fHandBrakeForce", 0.7)
-    local s_deform = stock_num(stock, "fDeformationScale", 1.0)
-    local s_traction_bias = stock_num(stock, "fTractionBias", 0.5)
-    local s_grip: { [string]: number } = {}
-    for _, name in ipairs(GRIP_SETS.all) do
-        s_grip[name] = stock_num(stock, name, GRIP_SETS.defaults[name] or 0.30)
-    end
-
-    local p: { [string]: any } = {
-        drift_item = false,
-        reduce_grip = false,
-        power_mult = 1.0,
-        top_speed_pct = 0.0,
-        max_vel_mult = 1.0,
-        bias_mult = 1.0,
-        traction_loss_mult = 1.0,
-        final_drive_mult = 1.0,
-        brake_mult = 1.0,
-        handbrake_mult = 1.0,
-        deform_mult = 1.0,
-        grip_mult = 1.0,
-        rear_grip_mult = 1.0,
-        front_grip_mult = 1.0,
-        steer_mult = 1.0,
-        susp_mult = 1.0,
-        brake_bias_mult = 1.0,
-        low_speed_traction = s_traction,
-    }
-
-    for _, u in ipairs(UPGRADES) do
-        local lvl = math.min(tiers[u.id] or 0, #u.stages)
-        local d = SLIDE.by_id[u.id]
-        local ov = if not no_options and d ~= nil then SLIDE.override_of(car_key, u.id) else nil
-        if d ~= nil and d.id == "drift_kit" and ov ~= nil then
-            lvl = math.clamp(math.floor(ov + 0.5), 0, #u.stages)
-        end
-        if d ~= nil and ov ~= nil and d.id ~= "drift_kit" then
-            if d.id == "engine_power" then
-                p.power_mult = p.power_mult * ov
-            elseif d.id == "low_traction" then
-                p.traction_loss_mult = p.traction_loss_mult * ov
-            elseif d.id == "high_traction" then
-                p.grip_mult = p.grip_mult * ov
-            elseif d.id == "rear_grip" then
-                -- Signed bias -3..+3 -> stock x multiplier (Upgrades.rear_grip_mult).
-                p.rear_grip_mult = p.rear_grip_mult * (Upgrades.rear_grip_mult[math.floor(ov + 0.5)] or 1.0)
-            elseif d.id == "front_tyre_grip" then
-                p.front_grip_mult = p.front_grip_mult * ov
-            elseif d.id == "steering_lock" then
-                p.steer_mult = p.steer_mult * ov
-            elseif d.id == "drift_suspension" then
-                p.susp_mult = p.susp_mult * ov
-            elseif d.id == "brake_bias" then
-                p.brake_bias_mult = p.brake_bias_mult * ov
-            elseif d.id == "final_drive" then
-                p.final_drive_mult = p.final_drive_mult * ov
-                p.max_vel_mult = p.max_vel_mult * ov
-            elseif d.id == "top_speed" then
-                p.top_speed_pct = ov
-                p.max_vel_mult = p.max_vel_mult * (1.0 + ov * 0.012)
-            elseif d.id == "brake_force" then
-                p.brake_mult = p.brake_mult * ov
-            elseif d.id == "handbrake_force" then
-                p.handbrake_mult = p.handbrake_mult * ov
-            elseif d.id == "chassis" then
-                p.deform_mult = p.deform_mult * ov
-            end
-        elseif lvl > 0 then
-            for k, v in pairs(u.stages[lvl]) do
-                if k == "power_mult" or k == "max_vel_mult" or k == "bias_mult"
-                    or k == "traction_loss_mult" or k == "final_drive_mult"
-                    or k == "brake_mult" or k == "handbrake_mult" or k == "deform_mult"
-                    or k == "grip_mult" or k == "rear_grip_mult" or k == "front_grip_mult"
-                    or k == "steer_mult" or k == "susp_mult" or k == "brake_bias_mult" then
-                    p[k] = p[k] * v
-                else
-                    p[k] = v
-                end
-            end
-        end
-    end
-
-    local traction_bias = s_traction_bias
-    if not no_options and CFG.front_grip_unlocked and car_key ~= nil then
-        local fb = CFG.front_grips[car_key]
-        if type(fb) == "number" and fb == fb then
-            traction_bias = math.clamp(fb, GRIP_SETS.front_min, GRIP_SETS.front_max)
-        end
-    end
-
-    local drive_bias = s_bias * p.bias_mult
-    if not no_options and CFG.drivetrain_unlocked and car_key ~= nil then
-        local dl = CFG.drive_layouts[car_key]
-        if type(dl) == "number" and dl == dl then
-            drive_bias = dl
-        end
-    end
-    if type(p.drive_bias) == "number" then
-        drive_bias = p.drive_bias
-    end
-    drive_bias = math.clamp(drive_bias, 0.0, 1.0)
-    -- Wheel-drive override (0 stock, 1 AWD, 2 RWD, 3 FWD). Only an explicit
-    -- per-car Drivetrain swap overrides the wheels; stock/revert profiles
-    -- (no_options) restore them even while the saved swap is still on file.
-    local drive_layout_mode = 0
-    if not no_options and CFG.drivetrain_unlocked and car_key ~= nil
-        and CFG.drive_layout_mode ~= nil
-        and type(CFG.drive_layouts[car_key]) == "number" then
-        drive_layout_mode = CFG.drive_layout_mode(drive_bias)
-    end
-    local aux = Susp.values(stock, p.brake_bias_mult, p.susp_mult)
-    return {
-        drift_item = p.drift_item == true,
-        reduce_grip = p.reduce_grip == true,
-        aux = aux,
-        power = math.clamp(p.power_mult, 0.1, 20.0),
-        top_speed_pct = math.clamp(p.top_speed_pct, -99.0, 100.0),
-        max_flat_vel = math.clamp(s_max_vel * p.max_vel_mult, 1.0, 300.0),
-        -- fLowSpeedTractionLossMult: 0 = no low-speed traction loss (full launch
-        -- grip), higher = more wheelspin off the line. Tire & Traction scales the
-        -- car's captured stock value down toward 0; it never raises it.
-        low_speed_traction = math.clamp(s_traction * p.traction_loss_mult, 0.0, 100.0),
-        traction_bias = math.clamp(traction_bias, 0.0, 1.0),
-        drive_bias = drive_bias,
-        drive_layout_mode = drive_layout_mode,
-        -- Steering Lock: multiplier on the car's current game base (stock plus
-        -- the game Drift Setup raise); applied by CFG.apply_steer_lock.
-        steer_mult = math.clamp(p.steer_mult, 0.1, 10.0),
-        final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
-        -- Brakes: higher fBrakeForce = shorter stopping distance (always good).
-        brake_force = math.clamp(s_brake * p.brake_mult, 0.0, 100.0),
-        -- Handbrake Force: x stock fHandBrakeForce (downhill softening scales it).
-        handbrake_force = math.clamp(s_handbrake * p.handbrake_mult, 0.0, 100.0),
-        -- Reinforced Chassis: lower fDeformationScale = less crash deformation.
-        deform_scale = math.clamp(s_deform * p.deform_mult, 0.0, 10.0),
-        grip_mult = math.clamp(p.grip_mult, 0.0, 2000.0),
-        rear_grip_mult = math.clamp(p.rear_grip_mult, 0.0, 2000.0),
-        front_grip_mult = math.clamp(p.front_grip_mult, 0.0, 2000.0),
-        grip_values = (function()
-            local g: { [string]: number } = {}
-            for _, name in ipairs(GRIP_SETS.all) do
-                local m = p.grip_mult
-                if Sliders.is_rear_tyre(name) then
-                    m = m * p.rear_grip_mult
-                elseif Sliders.is_front_tyre(name) then
-                    m = m * p.front_grip_mult
-                end
-                g[name] = math.clamp(s_grip[name] * m, 0.0, 100.0)
-            end
-            return g
-        end)(),
-    }
-end
-
 local Summary: any = require("@/drift/summary")
 
 -- Game natives (called inside vise.on_tick / UI callbacks pumped by it)
@@ -2755,7 +2597,7 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
         local incomplete = (existing :: any)._grip_incomplete == 1
         if not (incomplete and grip_core_level(veh) >= 2) then
             -- Older saved stocks predate newer fields: fill them in (drift/susp.luau).
-            if Susp.backfill(get_handling, veh, existing) then
+            if Susp.backfill(CFG.get_handling_many, veh, existing) then
                 save_stock()
             end
             return
@@ -2770,7 +2612,7 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
                     copy[k] = v
                 end
             end
-            Susp.backfill(get_handling, veh, copy)
+            Susp.backfill(CFG.get_handling_many, veh, copy)
             STOCK[key] = copy
             save_stock()
             return
@@ -2819,8 +2661,9 @@ CFG.apply_aux = function(veh: any, aux: any): boolean
 end
 -- Tyre heat model (drift/heat.luau): scales the profile's tyre targets by the
 -- front/rear temperature grip factors; with the model off it restores them.
-CFG.apply_heat = function(veh: any, base: any): boolean
-    return Heat.apply(AUX_CTX, veh, base)
+-- force=true (4 Hz re-assert) always reads the live fields to repair rebuilds.
+CFG.apply_heat = function(veh: any, base: any, force: boolean?): boolean
+    return Heat.apply(AUX_CTX, veh, base, force)
 end
 CFG.heat_leave = function(veh: any)
     Heat.leave(AUX_CTX, veh, HUD)
@@ -2948,12 +2791,29 @@ DRIVE.reverse_held = function(): boolean
         if ok and v == true then
             return true
         end
-        local oka, a = pcall(vise.native.call, "PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, h) -- analog pull
+    end
+    -- Digital checks first (cheapest); then analog triggers/sticks that sit
+    -- below the digital press threshold.
+    for _, h in ipairs(DRIVE.rev_hashes) do
+        local oka, a = pcall(vise.native.call, "PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, h)
         if oka and type(a) == "number" and a == a and a > 0.12 then
             return true
         end
     end
     return false
+end
+
+-- Reverse Only gate: force the reverse clamp only when the car is slow
+-- (< 3 m/s) or already rolling backwards; at forward speed the brake/reverse
+-- input stays a normal brake.
+DRIVE.reverse_gate = function(veh: any): boolean
+    local okv, vx, vy = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
+    local okf, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
+    if not (okv and okf) or type(vx) ~= "number" or type(vy) ~= "number"
+        or type(fx) ~= "number" or type(fy) ~= "number" then
+        return true -- no telemetry: keep the old always-clamp behaviour
+    end
+    return math.sqrt(vx * vx + vy * vy) < 3.0 or (fx * vx + fy * vy) < -0.3
 end
 
 -- Called when the enable state changed (Options toggle or Kerosene detected
@@ -3332,7 +3192,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     end
 
     if rev_only then
-        local held = DRIVE.reverse_held()
+        local held = DRIVE.reverse_held() and DRIVE.reverse_gate(veh)
         if held then
             if DRIVE.rev_holding then
                 if clock >= DRIVE.reassert_at then
@@ -3473,16 +3333,34 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     local cooldown = 0.4
 
     if mode == 1 then
-        local up_rpm = DRIVE.up_rpm_of(mkey)
-        local down_rpm = DRIVE.down_rpm_of(mkey)
-        local w2, why = Gearbox.update({
-            veh = veh, clock = clock, rpm = rpm, speed = speed, cur = cur, top = top, want = want,
-            cooldown = cooldown, plateau = rpm_plateau, rpm_peak = DRIVE.rpm_peak,
-            limit_rpm = DRIVE.limit_rpm, last_shift = DRIVE.last_shift,
-            up_rpm = up_rpm, down_rpm = down_rpm, cfg = CFG, run = RUN, predict = DRIVE.predict_rpm,
-        })
-        want = w2
-        DRIVE.last_reason = why or ""
+        -- One-shot Shift Lock: with Shift Lock ON, pressing the manual Shift
+        -- Down key drops one gear for 1.0 s (Kick.on_downshift bites the rear
+        -- tyres), then Driftify Auto takes over again.
+        local oneshot = clock < (DRIVE.oneshot_until or 0.0)
+        if Kick.shift_lock and not oneshot and want > 1 and speed >= 7.0
+            and clock - DRIVE.last_shift >= 0.15 then
+            local _, down = DRIVE.inputs()
+            local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
+            if down and (pr == nil or pr <= DRIVE.limit_rpm * 1.15) then
+                want -= 1
+                DRIVE.oneshot_until = clock + 1.0
+                DRIVE.oneshot_lock = true
+                DRIVE.last_reason = "shift-lock"
+                DRIVE.last_shift = clock
+            end
+        end
+        if not oneshot and DRIVE.oneshot_lock ~= true then
+            local up_rpm = DRIVE.up_rpm_of(mkey)
+            local down_rpm = DRIVE.down_rpm_of(mkey)
+            local w2, why = Gearbox.update({
+                veh = veh, clock = clock, rpm = rpm, speed = speed, cur = cur, top = top, want = want,
+                cooldown = cooldown, plateau = rpm_plateau, rpm_peak = DRIVE.rpm_peak,
+                limit_rpm = DRIVE.limit_rpm, last_shift = DRIVE.last_shift,
+                up_rpm = up_rpm, down_rpm = down_rpm, cfg = CFG, run = RUN, predict = DRIVE.predict_rpm,
+            })
+            want = w2
+            DRIVE.last_reason = why or ""
+        end
     else
         -- Manual: player shifts with E/Q or D-pad Up/Down; safety guards keep
         -- the car from stalling (low RPM) or over-revving without a shift.
@@ -3513,9 +3391,10 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         DRIVE.last_shift = clock
         DRIVE.rpm_peak = 0.0
         DRIVE.rpm_peak_at = clock
-        if want < old_g and mode == 2 then
-            Kick.on_downshift(veh, speed, old_g, want)
+        if want < old_g and (mode == 2 or DRIVE.oneshot_lock == true) then
+            Kick.on_downshift(veh, speed, old_g, want, clock)
         end
+        DRIVE.oneshot_lock = false
         vise.log(string.format("[driftify] GEAR %s %d->%d rpm=%.0f speed=%.1f%s model=%s",
             if mode == 1 then "AUTO" else "MANUAL", old_g, want, rpm, speed,
             if DRIVE.last_reason ~= "" then " (" .. DRIVE.last_reason .. ")" else "",
@@ -3959,7 +3838,9 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
         CFG.apply_aux(veh, p.aux)
     end
     -- Tyre heat model: apply the current cold/optimal/greasy grip factors.
+    -- CFG.cur_grip caches the unheated base for the 4 Hz / heat re-asserts.
     if type(p.grip_values) == "table" then
+        CFG.cur_grip = p.grip_values
         CFG.apply_heat(veh, p.grip_values)
     end
     return okn, total, mism
@@ -5338,6 +5219,7 @@ local function make_assist_menu(): { any }
         CFG.nose_target = math.clamp(math.floor(v + 0.5), 15, 80)
         save_cfg()
     end))
+    table.insert(rows, Heat.toggle_row(UI, HUD)) -- also reachable from Drift Assists
     return rows
 end
 
@@ -6345,6 +6227,10 @@ vise.on_tick(function(dt: number)
                 local mkey = menu_key(veh, mh)
                 CFG.cur_mkey = mkey
                 capture_stock(veh, mh, mkey)
+                -- New car: cold tyres before any profile apply this tick, and
+                -- invalidate the cached unheated grip targets for this car.
+                Heat.enter(vk)
+                CFG.cur_grip = nil
                 -- Cleanup of the old global Front Grip (pre per-car): a car that
                 -- still carries that value in memory and has no per-car value of
                 -- its own gets its stock traction bias back. Never applied to
@@ -6423,6 +6309,11 @@ vise.on_tick(function(dt: number)
                 else
                     set_status(string.format("%s %d/%d tiers", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER))
                 end
+            end
+            if CFG.cur_grip == nil and CFG.cur_mkey ~= nil then
+                -- Stock cars (no apply_for_current on entry) still need the
+                -- unheated grip target for the heat model.
+                CFG.cur_grip = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS).grip_values
             end
             -- Wheel-drive layout is per car and must also be (re)applied on the
             -- cached path (apply_for_current was skipped above) and cleared when
@@ -6657,7 +6548,10 @@ vise.on_tick(function(dt: number)
                     or (ov ~= nil and ov.steering_lock ~= nil)
                 local aux_on = (CUR_TIERS.drift_suspension or 0) > 0 or (CUR_TIERS.brake_bias or 0) > 0
                     or (ov ~= nil and (ov.drift_suspension ~= nil or ov.brake_bias ~= nil))
-                if dmode ~= 0 or steer_on or aux_on then
+                local grip_on = Heat.enabled or (CUR_TIERS.high_traction or 0) > 0
+                    or (CUR_TIERS.front_tyre_grip or 0) > 0 or (CUR_TIERS.rear_grip or 0) > 0
+                    or (ov ~= nil and (ov.high_traction ~= nil or ov.front_tyre_grip ~= nil or ov.rear_grip ~= nil))
+                if dmode ~= 0 or steer_on or aux_on or grip_on then
                     DRIVE.wheel_poll = (DRIVE.wheel_poll or 0.0) + dt
                     if DRIVE.wheel_poll >= 0.25 then
                         DRIVE.wheel_poll = 0.0
@@ -6672,6 +6566,9 @@ vise.on_tick(function(dt: number)
                             if aux_on then
                                 CFG.apply_aux(veh, prof.aux)
                             end
+                        end
+                        if grip_on and CFG.cur_grip ~= nil then
+                            CFG.apply_heat(veh, CFG.cur_grip, true) -- repair tyre fields after rebuilds
                         end
                     end
                 else
@@ -6703,8 +6600,12 @@ vise.on_tick(function(dt: number)
             -- Tyre heat model at 20 Hz: update temps + HUD; rewrite tyre fields
             -- only when a grip factor moved (or after a toggle/entry reset).
             if Heat.step(step, RUN, HUD, vk) then
-                local prof = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS)
-                CFG.apply_heat(veh, prof.grip_values)
+                local g = CFG.cur_grip
+                if g == nil then
+                    g = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS).grip_values
+                    CFG.cur_grip = g
+                end
+                CFG.apply_heat(veh, g)
             end
             Kick.update(veh, clock, is_open)
         end

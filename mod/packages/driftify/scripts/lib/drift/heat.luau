@@ -28,7 +28,11 @@ H.resend = true
 H.last_f = -1.0
 H.last_r = -1.0
 H.base = nil :: any
-H.shown_key = ""
+H.clean = true -- live tyre fields equal H.base (no heat offset applied)
+H.t = 0.0 -- module clock (sum of step dt) for HUD display throttling
+H.next_disp = 0.0 -- earliest H.t for the next temperature readout update
+H.shown = nil :: { number }? -- last displayed temps (2 C buckets)
+H.shown_state = ""
 
 local function store_load(): any
     local vs: any = (vise :: any)
@@ -89,9 +93,9 @@ local function state_of(avg: number, hottest: number): string
         return "GREASY"
     elseif hottest > 100.0 then
         return "HOT"
-    elseif avg >= 80.0 then
+    elseif avg >= 70.0 then
         return "OPTIMAL"
-    elseif avg >= 68.0 then
+    elseif avg >= 58.0 then
         return "WARMING"
     end
     return "COLD"
@@ -101,13 +105,29 @@ end
 -- brake, handbrake, steer, drifting, slip_hold). Updates the HUD tyre fields
 -- (tyres_visible/tyres_state/tyre_fl..rr, hud.dirty) and returns true when the
 -- tyre fields should be (re)written via H.apply().
+-- Entering a car: cold tyres, clear the saved base (the caller may call this
+-- before apply_profile so the new car never uses the previous car's heat factor).
+H.enter = function(vkey: string?)
+    H.vkey = vkey
+    H.T = { COLD, COLD, COLD, COLD }
+    H.last_f = -1.0
+    H.last_r = -1.0
+    H.base = nil
+    H.clean = true
+    H.shown = nil
+    H.shown_state = ""
+    H.resend = true
+end
+
 H.step = function(dt: number, run: any, hud: any, vkey: string?): boolean
+    H.t += dt
     if vkey ~= H.vkey then
-        H.vkey = vkey
-        H.T = { COLD, COLD, COLD, COLD }
-        H.last_f = -1.0
-        H.last_r = -1.0
-        H.resend = true
+        H.enter(vkey)
+    end
+    -- Off and already hidden: nothing to do (unless a pending resend still has
+    -- to restore the unheated tyre values).
+    if not H.enabled and not H.resend and hud.tyres_visible ~= true then
+        return false
     end
     local need = false
     if H.enabled then
@@ -127,10 +147,13 @@ H.step = function(dt: number, run: any, hud: any, vkey: string?): boolean
         local spd = clamp(speed, 0.0, 90.0)
         local slip_f = clamp(slip / 35.0, 0.0, 2.0)
         local slide = if drifting then 1.0 else clamp(slip_f, 0.0, 1.0) * 0.35
-        local cool = 0.010 + 0.0015 * spd
-        local qr = 0.5 + thr * (1.8 + 4.2 * math.min(slip_f, 1.5))
-            + hbk * 7.0 * (0.4 + 0.6 * clamp(spd / 12.0, 0.0, 1.0)) + slide * 1.0
-        local qf = 0.3 + 2.6 * math.min(slip_f, 1.5) * slide
+        -- Cooling from airflow; rolling/throttle baseline heat means gentle
+        -- driving settles around 60-75 C (warming/optimal) instead of staying
+        -- permanently cold, while sliding pushes the rears to HOT/GREASY.
+        local cool = 0.008 + 0.0012 * spd
+        local qr = 1.0 + thr * (2.2 + 3.0 * math.min(slip_f, 1.5))
+            + hbk * 6.5 * (0.4 + 0.6 * clamp(spd / 12.0, 0.0, 1.0)) + slide * 0.6
+        local qf = 1.5 + 1.8 * math.min(slip_f, 1.5) * slide
             + brk * 4.0 * clamp(spd / 20.0, 0.0, 1.0)
         local T = H.T
         local side = 0.10 * steer
@@ -152,22 +175,37 @@ H.step = function(dt: number, run: any, hud: any, vkey: string?): boolean
         H.last_f, H.last_r = 1.0, 1.0
         need = true
     end
-    -- HUD display: integer degrees + one overall state label (the hottest
-    -- tyre decides HOT/GREASY so an overheated rear is never hidden).
+    if not H.enabled then
+        if hud.tyres_visible then
+            hud.tyres_visible = false
+            hud.tyres_state = ""
+            hud.dirty = true
+        end
+        H.shown = nil
+        H.shown_state = ""
+        return need
+    end
+    -- HUD display: overall state (the hottest tyre decides HOT/GREASY so an
+    -- overheated rear is never hidden) + temps bucketed to 2 C, refreshed at
+    -- most 4 times/s (state/visibility changes apply at once) so the overlay
+    -- pane does not redraw for every single degree while tyres heat up.
     local avg = (H.T[1] + H.T[2] + H.T[3] + H.T[4]) * 0.25
     local hottest = math.max(H.T[1], H.T[2], H.T[3], H.T[4])
     local state = state_of(avg, hottest)
-    local i1 = math.floor(H.T[1] + 0.5)
-    local i2 = math.floor(H.T[2] + 0.5)
-    local i3 = math.floor(H.T[3] + 0.5)
-    local i4 = math.floor(H.T[4] + 0.5)
-    local vis = H.enabled
-    local key = string.format("%s|%d|%d|%d|%d|%s", tostring(vis), i1, i2, i3, i4, state)
-    if key ~= H.shown_key or hud.tyres_visible ~= vis then
-        H.shown_key = key
-        hud.tyres_visible = vis
-        hud.tyre_fl, hud.tyre_fr, hud.tyre_rl, hud.tyre_rr = i1 * 1.0, i2 * 1.0, i3 * 1.0, i4 * 1.0
-        hud.tyres_state = if vis then state else ""
+    local d1 = math.floor(H.T[1] / 2.0 + 0.5) * 2.0
+    local d2 = math.floor(H.T[2] / 2.0 + 0.5) * 2.0
+    local d3 = math.floor(H.T[3] / 2.0 + 0.5) * 2.0
+    local d4 = math.floor(H.T[4] / 2.0 + 0.5) * 2.0
+    local sh = H.shown
+    local temps_diff = sh == nil or d1 ~= sh[1] or d2 ~= sh[2] or d3 ~= sh[3] or d4 ~= sh[4]
+    local forced = hud.tyres_visible ~= true or state ~= H.shown_state
+    if forced or (temps_diff and H.t >= H.next_disp) then
+        H.next_disp = H.t + 0.25
+        H.shown = { d1, d2, d3, d4 }
+        H.shown_state = state
+        hud.tyres_visible = true
+        hud.tyre_fl, hud.tyre_fr, hud.tyre_rl, hud.tyre_rr = d1, d2, d3, d4
+        hud.tyres_state = state
         hud.dirty = true
     end
     return need
@@ -176,8 +214,13 @@ end
 -- Scale the car's profile tyre targets (base = profile.grip_values) by the
 -- current axle heat factors and write only the fields that differ. With the
 -- model disabled the factors are 1.0, so this also restores the base values.
-H.apply = function(ctx: any, veh: any, base: any): boolean
+H.apply = function(ctx: any, veh: any, base: any, force: boolean?): boolean
     if type(base) ~= "table" then
+        return true
+    end
+    -- Heat off and these exact base values are already known to be live: skip
+    -- the 8-field read (the common case while the model is disabled).
+    if not force and not H.enabled and H.clean == true and H.base == base then
         return true
     end
     H.base = base
@@ -206,7 +249,9 @@ H.apply = function(ctx: any, veh: any, base: any): boolean
     end
     add(FRONT, ff)
     add(REAR, rf)
+    local hot_factor = ff ~= 1.0 or rf ~= 1.0
     if #changed == 0 then
+        H.clean = (not H.enabled) or not hot_factor
         return true
     end
     local rb = ctx.set_many(veh, changed, vals)
@@ -219,6 +264,7 @@ H.apply = function(ctx: any, veh: any, base: any): boolean
             return false
         end
     end
+    H.clean = (not H.enabled) or not hot_factor
     return true
 end
 
@@ -227,10 +273,12 @@ end
 H.leave = function(ctx: any, veh: any, hud: any)
     if hud ~= nil and hud.tyres_visible then
         hud.tyres_visible = false
+        hud.tyres_state = ""
         hud.dirty = true
     end
-    H.shown_key = ""
-    if type(H.base) == "table" and veh ~= nil and ctx ~= nil then
+    H.shown = nil
+    H.shown_state = ""
+    if H.clean ~= true and type(H.base) == "table" and veh ~= nil and ctx ~= nil then
         local got = ctx.get_many(veh, ALL)
         if got ~= nil then
             local changed: { string } = {}
@@ -249,6 +297,7 @@ H.leave = function(ctx: any, veh: any, hud: any)
         end
     end
     H.base = nil
+    H.clean = true
     H.T = { COLD, COLD, COLD, COLD }
     H.vkey = nil
     H.last_f, H.last_r = -1.0, -1.0

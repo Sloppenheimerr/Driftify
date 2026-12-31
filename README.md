@@ -18,7 +18,7 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\susp.luau` (Drift Suspension + Brake Bias helper, stock backfill), `scripts\lib\drift\heat.luau` (tyre heat model: cold/optimal/greasy temps + HUD data), `scripts\lib\drift\kick.luau` (Clutch Kick button + Shift Lock technique), `scripts\lib\drift\summary.luau` (APPLY log summary), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\profile.luau` (handling profile builder), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\susp.luau` (Drift Suspension + Brake Bias helper, stock backfill), `scripts\lib\drift\heat.luau` (tyre heat model: cold/optimal/greasy temps + HUD data), `scripts\lib\drift\kick.luau` (Clutch Kick button + Shift Lock technique), `scripts\lib\drift\summary.luau` (APPLY log summary), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
 | `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
 | `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
@@ -80,6 +80,7 @@ packages\driftify\
   scripts\lib\drift\sliders.luau
   scripts\lib\drift\upgrades.luau
   scripts\lib\drift\fields.luau
+  scripts\lib\drift\profile.luau
   scripts\lib\drift\drive.luau
   scripts\lib\drift\steer.luau
   scripts\lib\drift\susp.luau
@@ -163,17 +164,24 @@ open Driftify.
   softening, stepped nose guard with hysteresis, downhill handbrake softening
   (HB SOFT), Clutch Kick / Shift Lock indicators (KICK / SHIFT LOCK) and
   slope-aware Smart gear control in the Driftify Auto gearbox.
-- **Tyre heat model (Options > Tyre heat model, OFF by default - enable to use):**
+- **Tyre heat model (Options or Drift Assists > Tyre heat model, OFF by default):**
   `scripts\lib\drift\heat.luau` tracks four wheel temperatures (FL/FR/RL/RR,
-  deg C): rear heat from wheelspin, handbrake and sliding; front heat from
-  lateral load and braking; airflow cools them. Starting cold (45 C), tyres
-  lose up to 10% grip below 70 C, are optimal between 70-100 C, and fade to
-  84% (greasy) by 135 C. The front/rear axle grip factors scale the car's
-  profile tyre targets (`fTyreFrictionFront/Rear` + the six grip-cap fields)
-  on top of tiers and sliders, and the unheated base is restored on leaving
-  the car. A compact bottom-right **TYRES** HUD card above the speedometer
-  shows state (COLD / WARMING / OPTIMAL / HOT / GREASY), integer temps and
-  colour bars. The toggle is saved separately (`driftify_heat_v1`).
+  deg C): rear heat from wheelspin, handbrake, sliding and throttle load;
+  front heat from lateral load, braking and rolling; airflow cools them.
+  Starting cold (45 C), tyres lose up to 10% grip below 70 C, are optimal
+  between 70-100 C, and fade to 84% (greasy) by 135 C. Rolling/throttle
+  baseline heat means gentle driving settles around 60-75 C (WARMING/OPTIMAL)
+  instead of staying permanently cold. The front/rear axle grip factors scale
+  the car's profile tyre targets (`fTyreFrictionFront/Rear` + the six grip-cap
+  fields) on top of tiers and sliders; the unheated base is restored on
+  leaving the car, the grip fields are re-asserted at 4 Hz while heat or a
+  grip tier/slider is active, and entering a car resets to cold before the
+  profile applies. A compact bottom-right **TYRES** HUD card above the
+  speedometer (bottom-right if the speedo is hidden) shows state (COLD < 58 /
+  WARMING < 70 / OPTIMAL / HOT > 100 / GREASY > 112; hottest tyre decides
+  HOT/GREASY), temps bucketed to 2 C at max 4 updates/s and colour bars.
+  With the model off the 20 Hz update is a no-op and repeated applies skip
+  the tyre-field read. The toggle is saved separately (`driftify_heat_v1`).
 - **Clutch Kick + Shift Lock (F5 > Transmission submenu, `drift/kick.luau`):**
   - **Clutch Kick** button (bindable key default **C**, pad default **None**;
     cycles in Transmission): while in a vehicle, dumps a brief torque surge on
@@ -186,9 +194,13 @@ open Driftify.
     downshift (Q / D-pad Down, speed >= 7 m/s) is allowed up to 1.25x the rev
     limit (normal guard: limit - 400) and bites the rear tyres for ~0.28 s via
     the game's handbrake native (`VEHICLE::SET_VEHICLE_HANDBRAKE`, a control
-    input modifier on C0C, re-asserted at 20 Hz then cleared). 0.5 s cooldown;
-    always released on expiry, leaving the car, switching cars or toggling
-    Shift Lock off. The drift card ASSIST line shows `SHIFT LOCK` while active.
+    input modifier on C0C, re-asserted at 20 Hz then cleared). In **Driftify
+    Auto** the same downshift key is a one-shot Shift Lock: it drops one gear
+    for 1.0 s (predicted rpm <= 1.15x limit) while biting the rear, then Auto
+    resumes. 0.5 s lock cooldown; always released on expiry, leaving the car,
+    switching cars or toggling Shift Lock off. The drift card ASSIST line
+    shows `SHIFT LOCK` while active (the compact card's third line flashes
+    KICK / SHIFT LOCK too).
   - Bindings/toggle are saved separately in `driftify_kick_v1`.
 - **Drift scoring & Club:** every 20 Hz sample produces a smoothed **slide
   quality** (0-1) from slip angle, speed, driver intent (throttle / handbrake /
@@ -252,10 +264,11 @@ open Driftify.
   Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads (custom
   drivetrain modes tested working). **Reverse Only** is a one-time purchasable
   unlock (default $5,000, editable on the Prices tab) that reveals an ON/OFF
-  toggle and a **Reverse delay** slider (0.00-5.00 s, default 0.00)â€” marked
-  ON pins the game's own
-  gear range to reverse (index 0) while the brake/reverse input is held (digital
-  press or analog pull > 0.12) and restores the stock range on release; while
+  toggle and a **Reverse delay** slider (0.00-5.00 s, default 0.00). ON pins
+  the game's own gear range to reverse (index 0) while the brake/reverse input
+  is held (digital press, or analog pull > 0.12), but only when the car is
+  slow (< 3 m/s) or already rolling backwards - at forward speed the brake
+  pedal stays a normal brake. The stock range is restored on release; while
   held the clamp is re-asserted every 0.5 s, a stale reverse-only lock is
   restored by a tick self-heal, and **Reset gearbox range** restarts a stalled
   engine.
@@ -281,9 +294,10 @@ open Driftify.
     clones the shared `CHandlingData` (`C10+0x18`, 0xF8 bytes) for that car;
     `fGravity` writes are refused.
   - `get_many` `{h, fs}` â†’ `{ok, vs}` â€” one RPC reads a comma-separated list
-    of field hashes (used by stock capture and the profile apply prefetch).
+    of up to 48 field hashes (stock capture, profile apply prefetch, batched stock backfill).
   - `set_many` `{h, fs, vs}` â†’ `{ok, vs}` â€” one RPC writes a comma-separated
-    list of field hashes with values and returns the readback values.
+    list of up to 48 field hashes with values and returns the readback values
+    (2048-byte response buffer).
   - `raw` `{h, o}` / `braw` `{h, o}` â†’ read-only f32 probes (`CHandlingData`
     0x000â€“0x1000 / brake block 0x000â€“0x210).
   - `drive_layout` `{h, m}` â†’ `{ok, m, a, own, n, d}` â€” wheel drivetrain
