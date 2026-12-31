@@ -1188,7 +1188,7 @@ table.insert(PRICE_ENTRIES, { id = "front_grip", label = "Front Grip", list_name
 -- One-time unlock price for the Drivetrain submenu (FWD / AWD / RWD switch;
 -- editable in Prices like the upgrades; default $5,000).
 PRICE_DEFAULTS.drivetrain_swap = 5000
-table.insert(PRICE_ENTRIES, { id = "drivetrain_swap", label = "Drivetrain Swap (WIP)", list_name = "drift" })
+table.insert(PRICE_ENTRIES, { id = "drivetrain_swap", label = "Drivetrain Swap", list_name = "drift" })
 -- One-time unlock price for the Transmission > Reverse Only toggle (editable
 -- in Prices like the upgrades; default $5,000).
 PRICE_DEFAULTS.reverse_only = 5000
@@ -2418,6 +2418,16 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     if type(p.drive_bias) == "number" then
         drive_bias = p.drive_bias
     end
+    drive_bias = math.clamp(drive_bias, 0.0, 1.0)
+    -- Wheel-drive override (0 stock, 1 AWD, 2 RWD, 3 FWD). Only an explicit
+    -- per-car Drivetrain swap overrides the wheels; stock/revert profiles
+    -- (no_options) restore them even while the saved swap is still on file.
+    local drive_layout_mode = 0
+    if not no_options and CFG.drivetrain_unlocked and car_key ~= nil
+        and CFG.drive_layout_mode ~= nil
+        and type(CFG.drive_layouts[car_key]) == "number" then
+        drive_layout_mode = CFG.drive_layout_mode(drive_bias)
+    end
     return {
         drift_item = p.drift_item == true,
         reduce_grip = p.reduce_grip == true,
@@ -2429,7 +2439,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         -- car's captured stock value down toward 0; it never raises it.
         low_speed_traction = math.clamp(s_traction * p.traction_loss_mult, 0.0, 100.0),
         traction_bias = math.clamp(traction_bias, 0.0, 1.0),
-        drive_bias = math.clamp(drive_bias, 0.0, 1.0),
+        drive_bias = drive_bias,
+        drive_layout_mode = drive_layout_mode,
         final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
         -- Brakes: higher fBrakeForce = shorter stopping distance (always good).
         brake_force = math.clamp(s_brake * p.brake_mult, 0.0, 100.0),
@@ -2759,6 +2770,39 @@ CFG.set_handling_many = function(veh: any, fields: { string }, values: { [string
         end
     end
     return out
+end
+
+-- Wheel drivetrain override (plugin op "drive_layout"). GTA VI chooses the
+-- driven wheels from each wheel's drive weight (CWheel+0x1188 -> +0x04) and
+-- bit 0x10 of CWheel+0x1198, not from fDriveBiasFront alone. mode:
+-- 0 = restore stock, 1 = AWD, 2 = RWD, 3 = FWD.
+CFG.drive_layout_mode = function(bias: number?): number
+    if type(bias) ~= "number" or bias ~= bias then
+        return 0
+    end
+    if bias <= 0.1 then
+        return 2
+    end
+    if bias >= 0.9 then
+        return 3
+    end
+    return 1
+end
+
+CFG.apply_drive_layout = function(veh: any, mode: number): boolean
+    local h = handle_hex(veh)
+    if h == nil then
+        return false
+    end
+    local res = core_call("drive_layout", { h = h, m = mode })
+    if res == nil or res.ok ~= 1 then
+        return false
+    end
+    if mode == 0 then
+        return true
+    end
+    -- The plugin echoes the layout it verified after writing the weights/flags.
+    return res.m == mode and res.a == 1
 end
 
 CFG.fd_arm = function(veh: any, base_fd: number?)
@@ -3905,6 +3949,17 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
                 end
             end
         end
+    end
+
+    -- Drivetrain swap wheel override: fDriveBiasFront alone never changes the
+    -- driven wheels in GTA VI, so write the per-wheel drive weights/flags too.
+    -- Mode 0 restores the stock wheels (used by stock/revert/reset profiles).
+    total += 1
+    local drive_mode = if type(p.drive_layout_mode) == "number" then math.floor(p.drive_layout_mode) else 0
+    if CFG.apply_drive_layout(veh, drive_mode) then
+        okn += 1
+    else
+        table.insert(mism, string.format("drive_layout want %d failed", drive_mode))
     end
 
     -- Reduce-grip flag: only call the native on a state change for this vehicle.
@@ -5377,29 +5432,37 @@ local function make_drift_rows(): { any }
             CUR_TIERS = compute_tiers(veh, mh)
             current_model_hex = mh
         end
-        -- Only fDriveBiasFront changes: write it directly instead of running
-        -- the full profile sweep.
+        -- Write fDriveBiasFront (traction/stability split) AND the per-wheel
+        -- drive weights/flags (what actually decides which wheels are driven).
+        -- The wheel override takes effect immediately, without re-entering the car.
         local cur_bias = get_handling(veh, "fDriveBiasFront")
         local set_ok = set_handling(veh, "fDriveBiasFront", next_bias)
         local rb_bias = get_handling(veh, "fDriveBiasFront")
         local ok_bias = set_ok and rb_bias ~= nil and math.abs(rb_bias - next_bias) <= 0.001
+        local next_mode = CFG.drive_layout_mode(next_bias)
+        local ok_layout = CFG.apply_drive_layout(veh, next_mode)
         local layout_name = DRIVE.layout_of(next_bias)
-        if ok_bias then
+        if ok_bias and ok_layout then
             save_tiers()
             DRIVE.layout = layout_name
             DRIVE.applied_layout[mkey] = next_bias
-            vise.log(string.format("[driftify] APPLY DRIVETRAIN model=%s ok=1/1 bias=%.2f", mh, next_bias))
+            vise.log(string.format("[driftify] APPLY DRIVETRAIN model=%s ok=2/2 bias=%.2f mode=%d", mh, next_bias, next_mode))
         else
             CFG.drive_layouts[mkey] = prev_bias
+            -- Put the previous bias and wheel drive layout back on failure.
+            if cur_bias ~= nil then
+                set_handling(veh, "fDriveBiasFront", cur_bias)
+            end
+            CFG.apply_drive_layout(veh, if prev_bias ~= nil then CFG.drive_layout_mode(prev_bias) else 0)
             DRIVE.layout = DRIVE.layout_of(CFG.layout_bias_of(mkey))
-            vise.log(string.format("[driftify] DRIVETRAIN FAILED model=%s want=%.2f got=%s was=%s set=%s",
-                mh, next_bias, tostring(rb_bias), tostring(cur_bias), tostring(set_ok)))
+            vise.log(string.format("[driftify] DRIVETRAIN FAILED model=%s want=%.2f got=%s was=%s set=%s wheels=%s",
+                mh, next_bias, tostring(rb_bias), tostring(cur_bias), tostring(set_ok), tostring(ok_layout)))
         end
         sync_ui_from_tiers()
         CFG.sync_drivetrain_ui()
         refresh_stats(veh)
-        if ok_bias then
-            set_status(string.format("Drivetrain: %s (1/1)", layout_name))
+        if ok_bias and ok_layout then
+            set_status(string.format("Drivetrain: %s (wheels updated)", layout_name))
         else
             set_status(string.format("Drivetrain %s: failed", layout_name))
         end
@@ -5410,20 +5473,20 @@ local function make_drift_rows(): { any }
             local dc = base_cost_of("drivetrain_swap")
             return if dc > 0 then money(dc) else "Free"
         end)(),
-        desc = "One-time RWD / AWD / FWD unlock. (WIP)",
+        desc = "One-time RWD / AWD / FWD unlock.",
         hidden = CFG.drivetrain_unlocked,
     })
-    dt_layout_row = UI.action("Drivetrain Layout (WIP)", dt_cycle, {
+    dt_layout_row = UI.action("Drivetrain Layout", dt_cycle, {
         id = "drivetrain_layout",
         badge = DRIVE.layout_of(CFG.layout_bias_of(CFG.cur_mkey)),
-        desc = "RWD -> AWD -> FWD. Switching drivetrains does not work at the moment.",
+        desc = "RWD -> AWD -> FWD. Switches which wheels are actually driven, live.",
         hidden = not CFG.drivetrain_unlocked,
     })
     CFG.ui_dt_unlock = dt_unlock_row
     CFG.ui_dt_layout = dt_layout_row
-    CFG.drivetrain_menu = UI.menu("Drivetrain (WIP)", { dt_unlock_row, dt_layout_row })
-    table.insert(rows, UI.submenu("Drivetrain (WIP)", CFG.drivetrain_menu, {
-        id = "drivetrain_menu", desc = "RWD / AWD / FWD swap. WIP: switching drivetrains does not work at the moment.",
+    CFG.drivetrain_menu = UI.menu("Drivetrain", { dt_unlock_row, dt_layout_row })
+    table.insert(rows, UI.submenu("Drivetrain", CFG.drivetrain_menu, {
+        id = "drivetrain_menu", desc = "RWD / AWD / FWD swap: changes the driven axle(s) while you stay in the car.",
     }))
     -- Drift Settings: Front Grip is a one-time unlock (default $20,000, price
     -- editable in Prices) that reveals a 0.50-0.85 fTractionBias slider.
@@ -6451,6 +6514,16 @@ vise.on_tick(function(dt: number)
                     set_status(string.format("%s %d/%d tiers", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER))
                 end
             end
+            -- Wheel-drive layout is per car and must also be (re)applied on the
+            -- cached path (apply_for_current was skipped above) and cleared when
+            -- this car has no swap. The plugin restores the previous car first.
+            if mh ~= nil and CFG.cur_mkey ~= nil then
+                local entry_mode = if CFG.drivetrain_unlocked and CFG.drive_layouts[CFG.cur_mkey] ~= nil
+                    then CFG.drive_layout_mode(CFG.drive_layouts[CFG.cur_mkey]) else 0
+                if not CFG.apply_drive_layout(veh, entry_mode) then
+                    vise.log(string.format("[driftify] DRIVE LAYOUT entry apply failed model=%s mode=%d", tostring(mh), entry_mode))
+                end
+            end
             -- Pick up Kerosene's drivetrain state before attaching the controller
             -- so an active Kerosene drivetrain never gets taken over on entry.
             DRIVE.kero_refresh()
@@ -6663,6 +6736,18 @@ vise.on_tick(function(dt: number)
         if not is_open then
             if CFG.cur_mkey ~= nil then
                 DRIVE.update(veh, vk, CFG.cur_mkey)
+            end
+            -- Re-assert an active Drivetrain swap at 4 Hz: a handling refresh
+            -- can rebuild the wheel drive data, and the plugin keeps the stock
+            -- baseline so it only needs to rewrite when the live values drift.
+            if CFG.cur_mkey ~= nil and CFG.drivetrain_unlocked and CFG.drive_layouts[CFG.cur_mkey] ~= nil then
+                DRIVE.wheel_poll = (DRIVE.wheel_poll or 0.0) + dt
+                if DRIVE.wheel_poll >= 0.25 then
+                    DRIVE.wheel_poll = 0.0
+                    CFG.apply_drive_layout(veh, CFG.drive_layout_mode(CFG.drive_layouts[CFG.cur_mkey]))
+                end
+            else
+                DRIVE.wheel_poll = 0.0
             end
         end
 

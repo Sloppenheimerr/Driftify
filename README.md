@@ -207,12 +207,19 @@ open Driftify.
   restores the stock range on release; a stale reverse-only lock is restored by
   a tick self-heal and the **Reset gearbox range** row (also restarts a stalled
   engine).
-- **WIP labels in the menus (v0.4.0):** **Drivetrain (WIP)** â€” switching
-  drivetrains does not work at the moment; **Reverse delay / Reverse Only
-  (WIP)** â€” reverse timing not working at the moment; **Take-Off Acceleration
-  (WIP)** â€” not working properly at the moment; **Kerosene drivetrain (WIP)** â€”
-  hand-off not fully tested yet. Low-Speed Traction and High-Speed Traction are
-  no longer WIP (working).
+- Drivetrain submenu (Handling tab): one-time unlock (default $5,000, editable
+  on the Prices tab) then a per-car **RWD / AWD / FWD** cycle. The swap writes
+  `fDriveBiasFront` (traction/stability split) **and** the per-wheel drive
+  weights / driven flag (`CWheel+0x1188` drive data `+0x04`, bit `0x10` of
+  `CWheel+0x1198`), which is what actually selects the driven axle(s) in GTA VI.
+  It takes effect immediately while you stay in the car; stock values are
+  restored on reset/revert. While active, cars of the same model nearby share
+  the model's drive weights, so they drive the same way.
+- **WIP labels in the menus (v0.4.0):** **Reverse delay / Reverse Only (WIP)**
+  â€” reverse timing not working at the moment; **Take-Off Acceleration (WIP)**
+  â€” not working properly at the moment; **Kerosene drivetrain (WIP)** â€”
+  hand-off not fully tested yet. Low-Speed Traction, High-Speed Traction and
+  Drivetrain Swap are no longer WIP (working).
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.
@@ -228,8 +235,16 @@ open Driftify.
     list of field hashes with values and returns the readback values.
   - `raw` `{h, o}` / `braw` `{h, o}` â†’ read-only f32 probes (`CHandlingData`
     0x000â€“0x1000 / brake block 0x000â€“0x210).
-  - `gear` `{h}` â†’ `{g, c}` current gear + gear count; `ratio` `{h, g}` â†’ gear
-    ratio table entry.
+  - `drive_layout` `{h, m}` â†’ `{ok, m, a, own, n, d}` â€” wheel drivetrain
+    override: `m` 0 stock (restore), 1 AWD, 2 RWD, 3 FWD; returns the verified
+    mode, applied flag, the car's own stock layout, wheel count and driven
+    count. Keeps the stock drive-weight/flag baseline and rewrites the drive
+    weights (average stock weight on driven wheels, 0 on the rest) and the
+    `0x10` flag at `CWheel+0x1198`. The previous car is restored when the active
+    vehicle changes or `m=0` is requested; the `gear` RPC re-asserts an active
+    layout.
+  - `gear` `{h}` â†’ `{g, c}` current gear + gear count (also re-asserts an
+    active drivetrain wheel layout); `ratio` `{h, g}` â†’ gear ratio table entry.
   - `kero` â†’ `{p, e}` Kerosene (ViceHook plugin) drivetrain state: `p=1` when
     `<data>\plugins\Kerosene\drivetrain.ini` exists (found walking up from the
     plugin's own folder, or the `DRIFTIFY_KERO_INI` override path) and `e=1`
@@ -355,10 +370,10 @@ release (`v0.4` for version 0.4.0).
   select the item and press BUY / Enter / pad A â€” Driftify's script intercepts
   the purchase, charges the Driftify wallet at the F5 price and applies the
   tier.
-- **Drivetrain (WIP):** switching RWD / AWD / FWD writes `fDriveBiasFront` /
-  `fDriveBiasRear` and the `fDriveBias` scalar and reads back correctly, but
-  the game's actual torque split does not follow yet (an AWD car switched to
-  RWD still spins all four wheels). Marked WIP in the menu.
+- **Drivetrain swap + same-model cars:** the per-wheel drive weights live in
+  drive data shared by cars of the same model, so while a swap is active other
+  cars of that model nearby drive the same way; the stock weights/flags are
+  restored when you reset/revert the car or switch to another vehicle.
 - **Reverse timing (WIP):** Reverse Only / Reverse delay is not working at the
   moment; marked WIP in the menu. A stale reverse-only gearbox lock can be
   cleared from F5 > Transmission > **Reset gearbox range**.

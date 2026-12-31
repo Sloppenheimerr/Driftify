@@ -9,6 +9,28 @@ Older history up to and including v0.3 is kept below and in
 
 ---
 
+## Unreleased - Drivetrain swap fix
+
+### Fixed
+
+- **Drivetrain swap now changes the driven wheels (RWD / AWD / FWD), live.**
+  GTA VI picks the driven wheels per wheel, not from `fDriveBiasFront` alone:
+  a wheel drives when bit `0x10` of `CWheel+0x1198` is set and its drive-data
+  weight (`*(CWheel+0x1188) + 0x04`) is above 0, and the game derives the
+  per-frame drive share from those weights. `driftify-core` now keeps the stock
+  baseline per car and writes those weights/flags alongside `fDriveBiasFront`
+  (`drive_layout` RPC: 0 stock, 1 AWD, 2 RWD, 3 FWD), restoring the previous
+  car/stock values on vehicle switches, reset or revert. An AWD car switched to
+  RWD stops driving the front wheels immediately, without re-entering the car.
+  The Drivetrain menu rows no longer carry the WIP label.
+
+### Changed
+
+- `driftify-core` plugin version 0.3.0 (`drive_layout` RPC; `gear` re-asserts an
+  active drivetrain layout).
+
+---
+
 ## 2026-12-31 - v0.4.0 (changes since v0.3.0)
 
 ### Added

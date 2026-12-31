@@ -54,7 +54,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.2.0";
+constexpr const char* kPluginVersion = "0.3.0";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -92,6 +92,7 @@ constexpr uint8_t kCompC11 = 0x11u;
 constexpr uint8_t kCompC12 = 0x12u;
 constexpr uint8_t kCompC16 = 0x16u;
 constexpr uint8_t kCompC2E = 0x2Eu;
+constexpr uint8_t kCompC32 = 0x32u;
 
 constexpr std::size_t kC01DeformScaleOffset = 0x284u;
 constexpr std::size_t kC01GravityOffset = 0x448u;
@@ -127,6 +128,15 @@ constexpr std::size_t kBrakeTyreRearPeakOffset = 0x154u;
 constexpr std::size_t kBrakeTyreRearSlideOffset = 0x158u;
 constexpr std::size_t kBrakeTyreRearCurveOffset = 0x15Cu;
 constexpr std::size_t kBrakeRawReadMaxOffset = 0x210u;
+
+// Drivetrain layout (wheel drive) layout, GTA VI 1.0.2.1.
+constexpr std::size_t kC32WheelCountOffset = 0x94u;
+constexpr std::size_t kC32WheelsPtrOffset = 0x98u;
+constexpr std::size_t kWheelDriveDataOffset = 0x1188u;
+constexpr std::size_t kWheelFlagsOffset = 0x1198u;
+constexpr uint8_t kWheelDrivenBit = 0x10u;
+constexpr std::size_t kDriveDataWeightOffset = 0x04u;
+constexpr uint32_t kMaxDriveWheels = 10u;
 
 constexpr std::size_t kGearboxTransmissionOffset = 0x10u;
 constexpr std::size_t kTransmissionCarOffset = 0x00u;
@@ -211,6 +221,40 @@ struct ResolvedTarget {
     uintptr_t aux_addr = 0;
 };
 
+// Drivetrain layout override mode (plugin RPC "drive_layout" / Lua CFG.drive_layout_mode).
+constexpr uint8_t kDriveModeStock = 0u;
+constexpr uint8_t kDriveModeAll = 1u;   // AWD: front and rear wheels driven
+constexpr uint8_t kDriveModeRear = 2u;  // RWD: rear wheels driven
+constexpr uint8_t kDriveModeFront = 3u; // FWD: front wheels driven
+
+struct DriveWheelSlot {
+    uintptr_t wheel = 0u;
+    uintptr_t drive = 0u;
+    float orig_weight = 0.0f;
+    float written_weight = 0.0f;
+    uint8_t orig_driven = 0u;
+    uint8_t written_driven = 0u;
+};
+
+struct DriveOverrideState {
+    bool active = false;
+    uintptr_t veh_ptr = 0u;
+    uint8_t mode = kDriveModeStock;
+    uint8_t own = kDriveModeStock;
+    uint32_t count = 0u;
+    float total_weight = 0.0f;
+    DriveWheelSlot slots[kMaxDriveWheels];
+};
+
+struct DriveOpResult {
+    bool ok = false;
+    bool applied = false;
+    uint8_t mode = kDriveModeStock;
+    uint8_t own = kDriveModeStock;
+    uint32_t count = 0u;
+    uint32_t driven = 0u;
+};
+
 struct State {
     const vise_host_api_v1* host = nullptr;
     vise_handle_t rpc_sub{};
@@ -239,6 +283,10 @@ struct State {
     std::unordered_map<uintptr_t, std::pair<uint32_t, uintptr_t>> brake_blocks; // veh_ptr -> (ecs id, brake/steer block)
     std::unordered_map<uintptr_t, float> fd_watch; // per-vehicle desired physical final drive
     uint32_t clones_made = 0;
+
+    // Drivetrain layout override (per-wheel drive weights + CWheel+0x1198 bit 0x10).
+    std::mutex drive_mu;
+    DriveOverrideState drive;
 
     bool logged_no_bind = false;
 
@@ -639,6 +687,308 @@ uintptr_t resolve_transmission(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexc
         lk->tx = tx;
     }
     return tx;
+}
+
+// ---------------------------------------------------------------------------
+// Drivetrain layout override (GTA VI 1.0.2.1).
+//
+// The game does NOT pick the driven wheels from fDriveBiasFront alone (that
+// scalar only feeds the traction/stability wheel groups). Its drivetrain
+// update (RVA 0x5198890) and per-frame drive-share pass (RVA 0x5191a10) test
+// each wheel:
+//   - wheels/count: CVehicleECS_C32 + 0x94 (int32 count), + 0x98 (CWheel**)
+//   - drive data  : *(uintptr_t *)(CWheel + 0x1188)
+//   - drive weight: float at drive_data + 0x04 (share at +0x08 = weight / sum)
+//   - driven flag : bit 0x10 of the byte at CWheel + 0x1198
+// A wheel drives when its 0x10 flag is set and its drive weight is > 0.
+// The override captures the stock weights/flags once per vehicle, then writes
+// the average stock weight on the wheels that should drive, 0 on the others,
+// and flips the 0x10 flag. Drive data can be shared by cars of the same model,
+// so the previous vehicle is restored when the active vehicle changes and when
+// mode 0 (stock) is requested. Mirrors ManualVI's drive-layout switch (verified
+// in-game on 1.0.2.1).
+// ---------------------------------------------------------------------------
+
+bool valid_obj_ptr(uintptr_t p) noexcept
+{
+    return p >= kMinValidPtr && p <= 0x00007FFFFFFFFFFFull && (p & 7u) == 0u;
+}
+
+bool drive_at_front(uint32_t i, uint32_t count) noexcept
+{
+    // ManualVI: bikes/trikes steer wheel 0; cars/trucks have the first two.
+    return count < 4u ? (i == 0u) : (i < 2u);
+}
+
+bool drive_takes(uint8_t mode, uint32_t i, uint32_t count) noexcept
+{
+    const bool front = drive_at_front(i, count);
+    switch (mode) {
+    case kDriveModeAll: return true;
+    case kDriveModeRear: return !front;
+    case kDriveModeFront: return front;
+    default: return false;
+    }
+}
+
+bool drive_collect_wheels(uintptr_t veh_ptr, uintptr_t (&wheels)[kMaxDriveWheels],
+                          uint32_t& count) noexcept
+{
+    count = 0u;
+    const uintptr_t c32 = ecs_entity_component(veh_ptr, kCompC32);
+    if (c32 < kMinValidPtr)
+        return false;
+    int32_t n = 0;
+    uintptr_t arr = 0u;
+    if (!read_val(c32 + kC32WheelCountOffset, n) || n < 2 ||
+        static_cast<uint32_t>(n) > kMaxDriveWheels) {
+        return false;
+    }
+    if (!read_val(c32 + kC32WheelsPtrOffset, arr) || !valid_obj_ptr(arr))
+        return false;
+    for (uint32_t i = 0u; i < static_cast<uint32_t>(n); ++i) {
+        uintptr_t w = 0u;
+        if (!read_val(arr + static_cast<uintptr_t>(i) * sizeof(uintptr_t), w) ||
+            !valid_obj_ptr(w)) {
+            return false;
+        }
+        wheels[i] = w;
+    }
+    count = static_cast<uint32_t>(n);
+    return true;
+}
+
+// Restores the captured baseline for the active override, then clears it.
+// Caller holds g_state.drive_mu.
+void drive_restore_locked() noexcept
+{
+    DriveOverrideState& st = g_state.drive;
+    if (st.active) {
+        for (uint32_t i = 0u; i < st.count; ++i) {
+            const DriveWheelSlot& s = st.slots[i];
+            if (s.wheel == 0u || s.drive == 0u)
+                continue;
+            // Only restore the flag when the wheel still points at the drive
+            // data we changed (the wheel instance may have been recycled).
+            uintptr_t cur_drive = 0u;
+            if (read_val(s.wheel + kWheelDriveDataOffset, cur_drive) && cur_drive == s.drive) {
+                uint8_t flags = 0u;
+                if (read_val(s.wheel + kWheelFlagsOffset, flags)) {
+                    const uint8_t next = static_cast<uint8_t>(
+                        (flags & static_cast<uint8_t>(~kWheelDrivenBit)) |
+                        (s.orig_driven ? kWheelDrivenBit : 0u));
+                    if (next != flags)
+                        (void)write_val(s.wheel + kWheelFlagsOffset, next);
+                }
+            }
+            // Only restore the weight when it still holds the value we wrote
+            // (another car of the same model may have changed it since).
+            float cur_weight = 0.0f;
+            if (read_val(s.drive + kDriveDataWeightOffset, cur_weight) &&
+                cur_weight == s.written_weight && cur_weight != s.orig_weight) {
+                (void)write_val(s.drive + kDriveDataWeightOffset, s.orig_weight);
+            }
+        }
+    }
+    st = {};
+}
+
+// Applies (or re-asserts) the requested wheel-drive layout. Caller holds
+// g_state.drive_mu. wanted: 0 stock, 1 AWD, 2 RWD, 3 FWD.
+DriveOpResult drive_apply_locked(uintptr_t veh_ptr, uint8_t wanted) noexcept
+{
+    DriveOpResult res{};
+    DriveOverrideState& st = g_state.drive;
+    if (st.active && st.veh_ptr != veh_ptr)
+        drive_restore_locked();
+    if (wanted == kDriveModeStock) {
+        drive_restore_locked();
+        res.ok = true;
+        return res;
+    }
+
+    uintptr_t wheels[kMaxDriveWheels]{};
+    uint32_t count = 0u;
+    if (!drive_collect_wheels(veh_ptr, wheels, count)) {
+        drive_restore_locked();
+        return res;
+    }
+
+    // Reuse the stock baseline only while the wheel/drive identities match.
+    bool reuse = st.active && st.veh_ptr == veh_ptr && st.count == count;
+    if (reuse) {
+        for (uint32_t i = 0u; i < count; ++i) {
+            uintptr_t cur_drive = 0u;
+            if (st.slots[i].wheel != wheels[i] ||
+                !read_val(wheels[i] + kWheelDriveDataOffset, cur_drive) ||
+                cur_drive != st.slots[i].drive) {
+                reuse = false;
+                break;
+            }
+        }
+    }
+
+    if (!reuse) {
+        drive_restore_locked();
+        st.veh_ptr = veh_ptr;
+        st.count = count;
+        st.mode = wanted;
+        uint32_t orig_driven_count = 0u;
+        double weight_sum = 0.0;
+        bool front_driven = false;
+        bool rear_driven = false;
+        for (uint32_t i = 0u; i < count; ++i) {
+            uintptr_t drive = 0u;
+            uint8_t flags = 0u;
+            float weight = 0.0f;
+            if (!read_val(wheels[i] + kWheelDriveDataOffset, drive) ||
+                !valid_obj_ptr(drive) ||
+                !read_val(wheels[i] + kWheelFlagsOffset, flags) ||
+                !read_val(drive + kDriveDataWeightOffset, weight) ||
+                !std::isfinite(weight)) {
+                st = {};
+                return res;
+            }
+            DriveWheelSlot& s = st.slots[i];
+            s.wheel = wheels[i];
+            s.drive = drive;
+            s.orig_weight = weight;
+            s.written_weight = weight;
+            s.orig_driven = (flags & kWheelDrivenBit) ? 1u : 0u;
+            s.written_driven = s.orig_driven;
+            if (s.orig_driven != 0u && weight > 0.0f) {
+                ++orig_driven_count;
+                weight_sum += static_cast<double>(weight);
+                if (drive_at_front(i, count))
+                    front_driven = true;
+                else
+                    rear_driven = true;
+            }
+        }
+        if (orig_driven_count == 0u || (!front_driven && !rear_driven)) {
+            st = {};
+            return res;
+        }
+        st.own = front_driven && rear_driven ? kDriveModeAll
+                 : (rear_driven ? kDriveModeRear : kDriveModeFront);
+        const double avg = weight_sum / static_cast<double>(orig_driven_count);
+        if (!std::isfinite(avg) || avg <= 0.0 ||
+            avg > static_cast<double>((std::numeric_limits<float>::max)())) {
+            st = {};
+            return res;
+        }
+        st.total_weight = static_cast<float>(avg);
+        st.active = true;
+    }
+
+    // Wheels sharing one drive-data object share its weight; they must be on
+    // the same side of the requested layout.
+    for (uint32_t i = 0u; i < count; ++i) {
+        for (uint32_t j = i + 1u; j < count; ++j) {
+            if (st.slots[i].drive == st.slots[j].drive &&
+                drive_takes(wanted, i, count) != drive_takes(wanted, j, count)) {
+                drive_restore_locked();
+                return res;
+            }
+        }
+    }
+
+    bool write_ok = true;
+    for (uint32_t i = 0u; i < count; ++i) {
+        DriveWheelSlot& s = st.slots[i];
+        const bool on = drive_takes(wanted, i, count);
+        const float w = on ? st.total_weight : 0.0f;
+        if (!write_val(s.drive + kDriveDataWeightOffset, w)) {
+            write_ok = false;
+            break;
+        }
+        s.written_weight = w;
+        uint8_t flags = 0u;
+        if (!read_val(s.wheel + kWheelFlagsOffset, flags)) {
+            write_ok = false;
+            break;
+        }
+        const uint8_t next = static_cast<uint8_t>(
+            (flags & static_cast<uint8_t>(~kWheelDrivenBit)) |
+            (on ? kWheelDrivenBit : 0u));
+        if (next != flags && !write_val(s.wheel + kWheelFlagsOffset, next)) {
+            write_ok = false;
+            break;
+        }
+        s.written_driven = on ? 1u : 0u;
+    }
+    if (!write_ok) {
+        drive_restore_locked();
+        return res;
+    }
+
+    // Read back: every wheel must report the requested state.
+    uint32_t driven_after = 0u;
+    bool front_after = false;
+    bool rear_after = false;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const DriveWheelSlot& s = st.slots[i];
+        float weight = 0.0f;
+        uint8_t flags = 0u;
+        if (!read_val(s.drive + kDriveDataWeightOffset, weight) ||
+            !read_val(s.wheel + kWheelFlagsOffset, flags)) {
+            drive_restore_locked();
+            return res;
+        }
+        const bool on = (flags & kWheelDrivenBit) != 0u && weight > 0.0f;
+        if (on != drive_takes(wanted, i, count)) {
+            drive_restore_locked();
+            return res;
+        }
+        if (on) {
+            ++driven_after;
+            if (drive_at_front(i, count))
+                front_after = true;
+            else
+                rear_after = true;
+        }
+    }
+    const bool layout_ok = wanted == kDriveModeAll ? (front_after && rear_after)
+                          : wanted == kDriveModeRear ? (!front_after && rear_after)
+                          : (front_after && !rear_after);
+    if (!layout_ok) {
+        drive_restore_locked();
+        return res;
+    }
+
+    st.active = true;
+    st.mode = wanted;
+    res.ok = true;
+    res.applied = true;
+    res.mode = wanted;
+    res.own = st.own;
+    res.count = count;
+    res.driven = driven_after;
+    return res;
+}
+
+DriveOpResult drive_set_layout(uintptr_t veh_ptr, uint8_t mode) noexcept
+{
+    std::lock_guard<std::mutex> lock(g_state.drive_mu);
+    return drive_apply_locked(veh_ptr, mode);
+}
+
+// Called from the hot "gear" RPC: keeps an active override applied even if
+// the game reinitializes wheel drive data, and restores the previous car as
+// soon as the caller's vehicle pointer changes.
+void drive_reassert(uintptr_t veh_ptr) noexcept
+{
+    std::lock_guard<std::mutex> lock(g_state.drive_mu);
+    DriveOverrideState& st = g_state.drive;
+    if (!st.active)
+        return;
+    if (st.veh_ptr != veh_ptr) {
+        drive_restore_locked();
+        return;
+    }
+    const uint8_t mode = st.mode;
+    if (mode != kDriveModeStock)
+        (void)drive_apply_locked(veh_ptr, mode);
 }
 
 // Final-drive invariant watcher (Take-Off + Top Speed): the stored physical
@@ -1701,6 +2051,35 @@ void handle_rpc(std::string_view payload_view) noexcept
         }
         RpcLookup rpc_lookup{};
 
+        if (op == "drive_layout") {
+            // Wheel drive override: m = 0 restore stock, 1 AWD, 2 RWD, 3 FWD.
+            double m = -1.0;
+            if (!json_number(body, "m", m) || !std::isfinite(m)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            const int mode = static_cast<int>(std::llround(m));
+            if (mode < 0 || mode > 3 || std::fabs(m - static_cast<double>(mode)) > 0.001) {
+                respond_id_ok(id, false);
+                return;
+            }
+            const DriveOpResult drive_res = drive_set_layout(veh_ptr, static_cast<uint8_t>(mode));
+            if (!drive_res.ok) {
+                respond_id_ok(id, false);
+                return;
+            }
+            const int n = std::snprintf(
+                out, sizeof(out),
+                "{\"id\":%llu,\"ok\":1,\"m\":%u,\"a\":%u,\"own\":%u,\"n\":%u,\"d\":%u}",
+                static_cast<unsigned long long>(id), static_cast<unsigned>(drive_res.mode),
+                static_cast<unsigned>(drive_res.applied ? 1u : 0u),
+                static_cast<unsigned>(drive_res.own), static_cast<unsigned>(drive_res.count),
+                static_cast<unsigned>(drive_res.driven));
+            if (n > 0)
+                send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
         if (op == "fd_set") {
             double v = 0.0;
             if (!json_number(body, "v", v) || !std::isfinite(v) || v < 0.0 || v > 100.0) {
@@ -1982,6 +2361,8 @@ void handle_rpc(std::string_view payload_view) noexcept
         }
 
         if (op == "gear") {
+            // Cheap re-assert of an active drivetrain layout (no-op otherwise).
+            drive_reassert(veh_ptr);
             const uintptr_t tx = resolve_transmission(veh_ptr, &rpc_lookup);
             if (tx == 0u) {
                 respond_id_ok(id, false);
