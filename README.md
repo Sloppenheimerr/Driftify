@@ -18,13 +18,13 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
 | `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
 | `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
 | `third_party\vise\include\vise.h` | VISE public C ABI header (needed to build the plugin) |
 | `third_party\vise\LICENSE` | VISE MIT license text |
-| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (33 parts) byte-for-byte |
+| `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (36 parts) byte-for-byte |
 | `tools\build_unstable.ps1` | Builds the plugin and packages the share layout (incl. `scripts\lib\**`) as `dist\Driftify-Mod-unstable.zip` (used by the GitHub workflow) |
 | `tools\build_release.ps1` | Builds the release share package `dist\Driftify-Mod.zip` (attached to GitHub releases) |
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
@@ -79,6 +79,9 @@ packages\driftify\
   scripts\lib\drift\ui.luau
   scripts\lib\drift\sliders.luau
   scripts\lib\drift\upgrades.luau
+  scripts\lib\drift\fields.luau
+  scripts\lib\drift\drive.luau
+  scripts\lib\drift\steer.luau
   scripts\lib\drift\teleport.luau
 ```
 
@@ -119,7 +122,8 @@ open Driftify.
   with **Sliders** and **Prices** tabs. Sliders cover every upgrade per car:
   Drift Kit stage 0-3, Engine Power x0.10-20.00, Low-Speed Traction x0-1000
   (stock = 1.00), High-Speed Traction x0-2000, Front Grip x0-2000, Rear Grip
-  bias -3..+3 (x0.50-1.75), Take-Off Acceleration, Top Speed +0-100%, Brake
+  bias -3..+3 (x0.50-1.75), Take-Off Acceleration, Top Speed +0-100%, Steering
+  Lock x0.50.. (multiplies the game base incl. the Drift Setup raise), Brake
   Force, Handbrake Force and Reinforced Chassis deformation x0-10. Absolute
   sliders run to the plugin field limits; multiplier sliders top out at the
   per-car ceiling (the value that hits the field max). **Slider interval** (top
@@ -184,17 +188,23 @@ open Driftify.
   x1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier - same
   top speed, more wheel torque; leaves the gearbox on Stock Auto; marked WIP -
   not working properly at the moment), **Top Speed** (+8/16/25% plus max flat
-  vel x1.096/1.192/1.30), **Brake Force** (`fBrakeForce` x1.15/1.30/1.50),
-  **Handbrake Force** (`fHandBrakeForce` x1.25/1.60/2.00), **Reinforced Chassis**
-  (`fDeformationScale` x0.75/0.50/0.25). Traction submenu: **Low-Speed Traction**
+  vel x1.096/1.192/1.30), **Steering Lock** (`fSteeringLock` x1.10/1.20/1.30;
+  multiplies the game's current steering base, so it stacks on the steering-lock
+  raise from the game's Drift Setup item), **Brake Force** (`fBrakeForce`
+  x1.15/1.30/1.50), **Handbrake Force** (`fHandBrakeForce`
+  x1.25/1.60/2.00), **Reinforced Chassis** (`fDeformationScale`
+  x0.75/0.50/0.25). Traction submenu: **Low-Speed Traction**
   (launch wheelspin x0.50/0.20/0), **High-Speed Traction** (all tyres
   x1.40/1.5625/1.75), **Front Grip** (front-axle tyres x1.20/1.45/1.75) and
   **Rear Grip** (rear-axle tyres x1.20/1.45/1.75; its slider is the signed bias
   -3..+3: x0.50/0.65/0.80/1.00/1.20/1.45/1.75). All tyre fields work through the
   same stock capture / apply / revert pipeline, so Reset car to stock restores them.
-- Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item.
-  **T2** adds the game's reduce-grip flag (`SET_VEHICLE_REDUCE_GRIP`, lower
-  grip). **T3** keeps reduce-grip and adds the 1.2x engine power tune. Drift
+- Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item (which
+  itself raises the game's steering lock; the Steering Lock upgrade multiplies
+  on top of that raised base). **T2** adds the game's reduce-grip flag
+  (`SET_VEHICLE_REDUCE_GRIP`, lower grip). **T3** keeps reduce-grip and adds the
+  1.2x engine power tune; Steering Lock stays active across Drift Setup
+  add/remove (the stock base is refreshed automatically). Drift
   Kit no longer takes over inputs or changes the default transmission mode;
   Stock Auto stays the default for cars with no saved mode.
 - Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /

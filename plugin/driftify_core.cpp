@@ -54,7 +54,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.0";
+constexpr const char* kPluginVersion = "0.3.1";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -106,6 +106,7 @@ constexpr std::size_t kHandlingDataSize = 0xF8u;
 constexpr std::size_t kHandlingRawReadMaxOffset = 0x1000u;
 
 constexpr std::size_t kBrakeClassKeyOffset = 0x68u;
+constexpr std::size_t kBrakeSteeringLockOffset = 0x08u;
 constexpr uint32_t kHandlingMapBlocksOffset = 0x28u;
 constexpr uint32_t kHandlingMapGroupsOffset = 0x30u;
 constexpr uint32_t kHandlingMapControlOffset = 0x38u;
@@ -184,8 +185,10 @@ struct FieldDesc {
 
 // Verified 1.0.2.1 vehicle handling & physics field table (same entries and
 // hashes as the VISE handling natives Driftify was built against).
-constexpr std::array<FieldDesc, 28> kFields = {{
+constexpr std::array<FieldDesc, 29> kFields = {{
     {"fInitialDriveMaxFlatVel", 0xF4AD9F47u, 0x97148F7Fu, StorageKind::handling_data_f32, kCompC10, (uint32_t)kHandlingMaxFlatVelOffset, 0.1f, 300.0f},
+    // Drive block 0xEDF48412 +0x08 (PSIN fSteeringLock); max 2.0 rad.
+    {"fSteeringLock", 0x662DE5FDu, 0xD9CD734Bu, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeSteeringLockOffset, 0.0f, 2.0f},
     {"fDriveBiasFront", 0x59B39F0Eu, 0xE2971AA2u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeDriveBiasFrontOffset, 0.0f, 1.0f},
     {"fBrakeForce", 0x23AC9FD3u, 0xE490391Bu, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeForceOffset, 0.0f, 100.0f},
     {"fHandBrakeForce", 0xF6FA7A7Bu, 0x4317F291u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeHandbrakeForceOffset, 0.0f, 100.0f},

@@ -61,6 +61,10 @@ function S.dyn_max(d: any, stock: any, grip_all: { string }, grip_def: { [string
         -- fFinalDriveRatio limit 20 = stock x mult
         local s = sn("fFinalDriveRatio", 3.5)
         return if s > 0.001 then math.min(d.max, ceil_step(20.0 / s)) else d.max
+    elseif id == "steering_lock" then
+        -- fSteeringLock plugin limit 2.0 rad = stock x mult
+        local s = sn("fSteeringLock", 0.7)
+        return if s > 0.001 then math.min(d.max, ceil_step(2.0 / s)) else d.max
     elseif id == "brake_force" then
         -- fBrakeForce limit 100 = stock x mult
         local s = sn("fBrakeForce", 1.0)

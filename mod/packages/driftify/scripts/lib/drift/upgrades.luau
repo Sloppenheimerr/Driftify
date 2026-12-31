@@ -142,6 +142,19 @@ U.list = {
         },
     },
     {
+        id = "steering_lock",
+        label = "Steering Lock",
+        short = "Steer Lock",
+        tab = "handling",
+        base = 2000,
+        desc = "Steering lock x1.10/1.20/1.30 (countersteer authority); stacks on the Drift Setup raise.",
+        stages = {
+            { steer_mult = 1.10 },
+            { steer_mult = 1.20 },
+            { steer_mult = 1.30 },
+        },
+    },
+    {
         id = "chassis",
         label = "Reinforced Chassis",
         short = "Chassis",
@@ -172,6 +185,7 @@ U.defs = {
     { id = "rear_grip", label = "Rear Grip", min = -3, max = 3, step = 1, default = 0, fmt = "%+d", key = "rear_grip_mult", desc = "Rear grip bias: -3 looser rear (x0.50), 0 stock, +3 more grip (x1.75)." },
     { id = "final_drive", label = "Take-Off Acceleration (WIP)", min = 0.10, max = 50.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "final_drive_mult", desc = "Not working properly (WIP). Shorter gears; max flat speed matches." },
     { id = "top_speed", label = "Top Speed", min = 0, max = 100, step = 1, default = 0, fmt = "+%.0f%%", key = "top_speed_pct", desc = "Top speed gain (max +100%); max flat speed x(1 + 0.012 x %)." },
+    { id = "steering_lock", label = "Steering Lock", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "steer_mult", desc = "Steering lock multiplier x stock (countersteer authority; slider top = max). Stacks on the Drift Setup raise." },
     { id = "brake_force", label = "Brake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_mult", desc = "Brake force multiplier x stock (slider top = max)." },
     { id = "handbrake_force", label = "Handbrake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "handbrake_mult", desc = "Handbrake force multiplier x stock (slider top = max)." },
     { id = "chassis", label = "Crash Deformation", min = 0.0, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "deform_mult", desc = "Body deformation x stock: 0 = indestructible, 1.00 = stock, 10 = flimsy." },

@@ -47,6 +47,8 @@ const UPGRADES = [
     desc: 'Brake force x1.15 / 1.30 / 1.50: shorter stopping distance.' },
   { id: 'handbrake_force', label: 'Handbrake Force',    base: 1500,
     desc: 'Handbrake force x1.25 / 1.60 / 2.00: stronger rear lock.' },
+  { id: 'steering_lock', label: 'Steering Lock',        base: 2000,
+    desc: 'Steering lock x1.10 / 1.20 / 1.30: more countersteer authority; stacks on the Drift Setup raise.' },
   { id: 'chassis',      label: 'Reinforced Chassis',    base: 1500,
     desc: 'Crash deformation x0.75 / 0.50 / 0.25: less body damage in impacts.' },
 ];

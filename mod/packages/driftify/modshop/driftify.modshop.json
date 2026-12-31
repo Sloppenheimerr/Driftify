@@ -430,6 +430,48 @@
       "offer_anchor": "bull_list"
     },
     {
+      "id": "driftify_steering_lock",
+      "grade": "t1",
+      "list": 3399870748,
+      "slot": 3655184373,
+      "category": 2189231940,
+      "fits": 2514758162,
+      "part": 4251230623,
+      "label": "Steering Lock I",
+      "name": 3377319905,
+      "about": 4016793628,
+      "price": 2000,
+      "offer_anchor": "bull_list"
+    },
+    {
+      "id": "driftify_steering_lock",
+      "grade": "t2",
+      "list": 3399870748,
+      "slot": 3655184373,
+      "category": 2189231940,
+      "fits": 2514758162,
+      "part": 1513249593,
+      "label": "Steering Lock II",
+      "name": 3449234375,
+      "about": 2260012803,
+      "price": 5000,
+      "offer_anchor": "bull_list"
+    },
+    {
+      "id": "driftify_steering_lock",
+      "grade": "t3",
+      "list": 3399870748,
+      "slot": 3655184373,
+      "category": 2189231940,
+      "fits": 2514758162,
+      "part": 1760622774,
+      "label": "Steering Lock III",
+      "name": 598089175,
+      "about": 1447063016,
+      "price": 10000,
+      "offer_anchor": "bull_list"
+    },
+    {
       "id": "driftify_chassis",
       "grade": "t1",
       "list": 2097583040,

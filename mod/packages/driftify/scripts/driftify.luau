@@ -1064,88 +1064,16 @@ local PRICE_EDIT_STEP = 500
 local MAX_PRICE = 10000000
 local CONFIRM_SECONDS = 6.0
 
--- Handling fields driven by upgrades (stock values are captured per specific
--- car on first visit so reset/stock restores that exact car's original values).
--- NOTE: fGravity is never written; it is read-only in Car stats.
-local GRIP_SETS = {
-    friction = { "fTyreFrictionFront", "fTyreFrictionRear" },
-    caps = {
-        "fTyreGripFrontPeak", "fTyreGripFrontSlide", "fTyreGripFrontCurve",
-        "fTyreGripRearPeak", "fTyreGripRearSlide", "fTyreGripRearCurve",
-    },
-    all = {
-        "fTyreFrictionFront", "fTyreFrictionRear",
-        "fTyreGripFrontPeak", "fTyreGripFrontSlide", "fTyreGripFrontCurve",
-        "fTyreGripRearPeak", "fTyreGripRearSlide", "fTyreGripRearCurve",
-    },
-    defaults = {
-        fTyreFrictionFront = 0.50, fTyreFrictionRear = 0.55,
-        fTyreGripFrontPeak = 0.38, fTyreGripFrontSlide = 0.30, fTyreGripFrontCurve = 0.30,
-        fTyreGripRearPeak = 0.38, fTyreGripRearSlide = 0.30, fTyreGripRearCurve = 0.30,
-    },
-    front_min = 0.0,
-    front_max = 1.0,
-}
-
-local APPLIED_FIELDS: { string } = {
-    "fInitialDriveMaxFlatVel",
-    "fCheatPowerIncrease",
-    "fTopSpeedModifierPct",
-    "fLowSpeedTractionLossMult",
-    "fTractionBias",
-    "fDriveBiasFront",
-    "fFinalDriveRatio",
-    "fBrakeForce",
-    "fHandBrakeForce",
-    "fDeformationScale",
-    "fTyreFrictionFront",
-    "fTyreFrictionRear",
-    "fTyreGripFrontPeak",
-    "fTyreGripFrontSlide",
-    "fTyreGripFrontCurve",
-    "fTyreGripRearPeak",
-    "fTyreGripRearSlide",
-    "fTyreGripRearCurve",
-}
-
-local FIELD_NAMES: { string } = {
-    "fGravity",
-    "fInitialDriveMaxFlatVel",
-    "fCheatPowerIncrease",
-    "fTopSpeedModifierPct",
-    "fLowSpeedTractionLossMult",
-    "fTractionBias",
-    "fDriveBiasFront",
-    "fFinalDriveRatio",
-    "fTyreFrictionFront",
-    "fTyreFrictionRear",
-    "fTyreGripFrontPeak",
-    "fTyreGripFrontSlide",
-    "fTyreGripFrontCurve",
-    "fTyreGripRearPeak",
-    "fTyreGripRearSlide",
-    "fTyreGripRearCurve",
-    "fMaxSpeedScale",
-    "fDeformationScale",
-    "fBrakeForce",
-    "fHandBrakeForce",
-    "fCustomSpeedMult0",
-    "fNitrousLevel",
-}
-
+-- Handling field lists (grips, stock capture, hashes, stats) live in drift/fields.luau.
+local Fields: any = require("@/drift/fields")
+local GRIP_SETS: any = Fields.GRIP_SETS
+local APPLIED_FIELDS: { string } = Fields.APPLIED_FIELDS
+local FIELD_NAMES: { string } = Fields.FIELD_NAMES
+local STATS_FIELDS: { { string } } = Fields.STATS_FIELDS
 local FIELD_HASH: { [string]: number } = {}
 for _, name in ipairs(FIELD_NAMES) do
     FIELD_HASH[name] = vise.joaat(name)
 end
-
-local STATS_FIELDS: { { string } } = {
-    { "fGravity", "Gravity" },
-    { "fInitialDriveMaxFlatVel", "Max flat vel" },
-    { "fCheatPowerIncrease", "Power mult" },
-    { "fTopSpeedModifierPct", "Top speed %" },
-    { "fDriveBiasFront", "Drive bias" },
-    { "fLowSpeedTractionLossMult", "Low-speed trac" },
-}
 
 -- Profile & upgrade catalog
 
@@ -2351,6 +2279,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         grip_mult = 1.0,
         rear_grip_mult = 1.0,
         front_grip_mult = 1.0,
+        steer_mult = 1.0,
         low_speed_traction = s_traction,
     }
 
@@ -2373,6 +2302,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
                 p.rear_grip_mult = p.rear_grip_mult * (Upgrades.rear_grip_mult[math.floor(ov + 0.5)] or 1.0)
             elseif d.id == "front_tyre_grip" then
                 p.front_grip_mult = p.front_grip_mult * ov
+            elseif d.id == "steering_lock" then
+                p.steer_mult = p.steer_mult * ov
             elseif d.id == "final_drive" then
                 p.final_drive_mult = p.final_drive_mult * ov
                 p.max_vel_mult = p.max_vel_mult * ov
@@ -2391,7 +2322,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
                 if k == "power_mult" or k == "max_vel_mult" or k == "bias_mult"
                     or k == "traction_loss_mult" or k == "final_drive_mult"
                     or k == "brake_mult" or k == "handbrake_mult" or k == "deform_mult"
-                    or k == "grip_mult" or k == "rear_grip_mult" or k == "front_grip_mult" then
+                    or k == "grip_mult" or k == "rear_grip_mult" or k == "front_grip_mult"
+                    or k == "steer_mult" then
                     p[k] = p[k] * v
                 else
                     p[k] = v
@@ -2441,6 +2373,9 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         traction_bias = math.clamp(traction_bias, 0.0, 1.0),
         drive_bias = drive_bias,
         drive_layout_mode = drive_layout_mode,
+        -- Steering Lock: multiplier on the car's current game base (stock plus
+        -- the game Drift Setup raise); applied by CFG.apply_steer_lock.
+        steer_mult = math.clamp(p.steer_mult, 0.1, 10.0),
         final_drive = math.clamp(s_final_drive * p.final_drive_mult, 0.1, 20.0),
         -- Brakes: higher fBrakeForce = shorter stopping distance (always good).
         brake_force = math.clamp(s_brake * p.brake_mult, 0.0, 100.0),
@@ -2772,37 +2707,11 @@ CFG.set_handling_many = function(veh: any, fields: { string }, values: { [string
     return out
 end
 
--- Wheel drivetrain override (plugin op "drive_layout"). GTA VI chooses the
--- driven wheels from each wheel's drive weight (CWheel+0x1188 -> +0x04) and
--- bit 0x10 of CWheel+0x1198, not from fDriveBiasFront alone. mode:
--- 0 = restore stock, 1 = AWD, 2 = RWD, 3 = FWD.
-CFG.drive_layout_mode = function(bias: number?): number
-    if type(bias) ~= "number" or bias ~= bias then
-        return 0
-    end
-    if bias <= 0.1 then
-        return 2
-    end
-    if bias >= 0.9 then
-        return 3
-    end
-    return 1
-end
-
+-- Wheel drivetrain override (plugin "drive_layout" RPC) lives in drift/drive.luau.
+local Drive: any = require("@/drift/drive")
+CFG.drive_layout_mode = Drive.mode
 CFG.apply_drive_layout = function(veh: any, mode: number): boolean
-    local h = handle_hex(veh)
-    if h == nil then
-        return false
-    end
-    local res = core_call("drive_layout", { h = h, m = mode })
-    if res == nil or res.ok ~= 1 then
-        return false
-    end
-    if mode == 0 then
-        return true
-    end
-    -- The plugin echoes the layout it verified after writing the weights/flags.
-    return res.m == mode and res.a == 1
+    return Drive.apply(core_call, handle_hex, veh, mode)
 end
 
 CFG.fd_arm = function(veh: any, base_fd: number?)
@@ -2850,6 +2759,14 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
                     save_stock()
                 end
             end
+            -- Older saved stocks predate fSteeringLock (Steering Lock): fill it in.
+            if (existing :: any).fSteeringLock == nil then
+                local v = get_handling(veh, "fSteeringLock")
+                if v ~= nil then
+                    (existing :: any).fSteeringLock = v
+                    save_stock()
+                end
+            end
             return
         end
         STOCK[key] = nil
@@ -2866,6 +2783,12 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
                 local v = get_handling(veh, "fHandBrakeForce")
                 if v ~= nil then
                     copy.fHandBrakeForce = v
+                end
+            end
+            if copy.fSteeringLock == nil then
+                local v = get_handling(veh, "fSteeringLock")
+                if v ~= nil then
+                    copy.fSteeringLock = v
                 end
             end
             STOCK[key] = copy
@@ -2901,6 +2824,13 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
         table.insert(log_fields, string.format("%s=%s", field, fmt_opt(s[field], "%.3f")))
     end
     vise.log(string.format("[driftify] STOCK %s %s", key, table.concat(log_fields, " ")))
+end
+
+-- Steering Lock plumbing lives in drift/steer.luau (multiplies the game base + Drift Setup raise).
+local Steer: any = require("@/drift/steer")
+local STEER_CTX = { get = get_handling, set = set_handling, stock = STOCK, save = save_stock }
+CFG.apply_steer_lock = function(veh: any, car_key: string?, mult: number, adopt_live: boolean?): boolean
+    return Steer.apply(STEER_CTX, veh, car_key, mult, adopt_live)
 end
 
 -- Item hash currently installed in a mod slot on this vehicle (0 = none), or
@@ -3979,6 +3909,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
         okn += 1
     end
 
+    local steer_kit_changed = false
     if p.drift_item == true then
         total += 1
         -- The slot getter never reports the Drift Setup item, so remember that
@@ -3989,9 +3920,11 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
         if (ok_slot and slot_item == DRIFT_ITEM) or (mkey ~= nil and DRIFT_ADDED[mkey] == true) then
             okn += 1
         else
+            CFG.apply_steer_lock(veh, mkey, 1.0, false) -- unscaled base before Drift Setup rebuild
             local ok_add, added = pcall(vise.native.call, "VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE", "h,u32,b->", veh, DRIFT_ITEM, false)
             if ok_add and added ~= false then
                 okn += 1
+                steer_kit_changed = true
                 if mkey ~= nil then
                     DRIFT_ADDED[mkey] = true
                 end
@@ -3999,6 +3932,16 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
                 table.insert(mism, "ADD_MOD_ITEM_TO_VEHICLE failed")
             end
         end
+    end
+
+    -- Steering Lock: multiply the game base (stock + Drift Setup raise); adopt
+    -- the rebuilt live base first when the Drift Setup item was just added.
+    total += 1
+    local steer_mult = if type(p.steer_mult) == "number" then p.steer_mult else 1.0
+    if CFG.apply_steer_lock(veh, CFG.cur_mkey, steer_mult, steer_kit_changed) then
+        okn += 1
+    else
+        table.insert(mism, string.format("fSteeringLock x%.2f failed", steer_mult))
     end
     return okn, total, mism
 end
@@ -4033,8 +3976,12 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
     if prof.drift_item == true and not had_drift then
         DRIFT_ADDED[mkey] = true
     elseif prof.drift_item ~= true and DRIFT_ADDED[mkey] == true then
+        -- Restore the unscaled steering base before the Drift Setup removal
+        -- rebuild, then adopt the lowered base and re-apply Steering Lock.
+        CFG.apply_steer_lock(veh, mkey, 1.0, false)
         pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, DRIFT_ITEM)
         DRIFT_ADDED[mkey] = nil
+        CFG.apply_steer_lock(veh, mkey, prof.steer_mult or 1.0, true)
     end
     APPLIED_TIERS[mkey] = tiers
     FD.sliders[mkey] = SLIDE.copy(mkey)
@@ -4083,7 +4030,9 @@ local function revert_active(reason: string)
         DRIVE.layout = DRIVE.layout_of(prof.drive_bias)
         apply_and_log(veh, prof, reason, mh)
         if drift_added then
+            CFG.apply_steer_lock(veh, mkey, 1.0, false)
             pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, DRIFT_ITEM)
+            CFG.apply_steer_lock(veh, mkey, 1.0, true)
         end
         pcall(vise.native.call, "VEHICLE::SET_VEHICLE_REDUCE_GRIP", "h,b->", veh, false)
     end
@@ -4581,6 +4530,7 @@ local function reset_car_tiers()
     CFG.drive_layouts[mkey] = nil
     CFG.drive_modes[mkey] = nil
     save_tiers()
+    CFG.apply_steer_lock(veh, mkey, 1.0, false)
     local ok_rm = pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, DRIFT_ITEM)
     -- Also remove any Driftify shop items installed on this car (mod shop tab).
     for _, u in ipairs(UPGRADES) do
@@ -4589,6 +4539,8 @@ local function reset_car_tiers()
             pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, item)
         end
     end
+    -- The Drift Setup removal rebuild lowered fSteeringLock: adopt that base.
+    CFG.apply_steer_lock(veh, mkey, 1.0, true)
     -- Let the pending removals settle before the tick reads the slots again.
     shop_mute_until = clock + 1.5
     SHOP_COMMITTED[vkey] = {}
@@ -6737,14 +6689,28 @@ vise.on_tick(function(dt: number)
             if CFG.cur_mkey ~= nil then
                 DRIVE.update(veh, vk, CFG.cur_mkey)
             end
-            -- Re-assert an active Drivetrain swap at 4 Hz: a handling refresh
-            -- can rebuild the wheel drive data, and the plugin keeps the stock
-            -- baseline so it only needs to rewrite when the live values drift.
-            if CFG.cur_mkey ~= nil and CFG.drivetrain_unlocked and CFG.drive_layouts[CFG.cur_mkey] ~= nil then
-                DRIVE.wheel_poll = (DRIVE.wheel_poll or 0.0) + dt
-                if DRIVE.wheel_poll >= 0.25 then
+            -- 4 Hz re-assert of Drivetrain wheel weights and Steering Lock (the
+            -- game's Drift Setup raise / handling rebuilds can change them).
+            if CFG.cur_mkey ~= nil then
+                local dmode = if CFG.drivetrain_unlocked and CFG.drive_layouts[CFG.cur_mkey] ~= nil
+                    then CFG.drive_layout_mode(CFG.drive_layouts[CFG.cur_mkey]) else 0
+                local ov = CFG.slider_overrides[CFG.cur_mkey]
+                local steer_on = (CUR_TIERS.steering_lock or 0) > 0 or (CUR_TIERS.drift_kit or 0) > 0
+                    or (ov ~= nil and ov.steering_lock ~= nil)
+                if dmode ~= 0 or steer_on then
+                    DRIVE.wheel_poll = (DRIVE.wheel_poll or 0.0) + dt
+                    if DRIVE.wheel_poll >= 0.25 then
+                        DRIVE.wheel_poll = 0.0
+                        if dmode ~= 0 then
+                            CFG.apply_drive_layout(veh, dmode)
+                        end
+                        if steer_on then
+                            local prof = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS)
+                            CFG.apply_steer_lock(veh, CFG.cur_mkey, prof.steer_mult, false)
+                        end
+                    end
+                else
                     DRIVE.wheel_poll = 0.0
-                    CFG.apply_drive_layout(veh, CFG.drive_layout_mode(CFG.drive_layouts[CFG.cur_mkey]))
                 end
             else
                 DRIVE.wheel_poll = 0.0

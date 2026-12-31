@@ -9,7 +9,21 @@ Older history up to and including v0.3 is kept below and in
 
 ---
 
-## Unreleased - Drivetrain swap fix
+## Unreleased - Drivetrain swap fix + Steering Lock
+
+### Added
+
+- **Steering Lock upgrade (Handling tab + Mod Shop, F5/F6 slider).**
+  `fSteeringLock` (drive block `0xEDF48412 + 0x08`, plugin field, clamp 0-2 rad)
+  x1.10 / x1.20 / x1.30 tiers (base $2,000), per-car slider x0.50 up to the
+  per-car ceiling, stock capture/migration. The game's Drift Setup item raises
+  steering lock itself, so the upgrade multiplies the car's current game base
+  and stacks on that raise; the stock base is re-adopted whenever Drift Setup is
+  added/removed, and a 4 Hz re-assert keeps the multiplier applied across
+  handling rebuilds. Mod Shop manifest now has 36 parts.
+- New Luau modules `drift\fields.luau` (field lists), `drift\drive.luau`
+  (Drivetrain helpers) and `drift\steer.luau` (Steering Lock helper) to keep the
+  entry script under VISE's 262,144-byte source limit.
 
 ### Fixed
 
@@ -26,8 +40,8 @@ Older history up to and including v0.3 is kept below and in
 
 ### Changed
 
-- `driftify-core` plugin version 0.3.0 (`drive_layout` RPC; `gear` re-asserts an
-  active drivetrain layout).
+- `driftify-core` plugin version 0.3.1 (`drive_layout` RPC, `fSteeringLock`
+  field at drive-block +0x08; `gear` re-asserts an active drivetrain layout).
 
 ---
 
