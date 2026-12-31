@@ -1544,6 +1544,8 @@ local Gearbox = require("@/drift/gearbox")
 local Throttle = require("@/drift/throttle")
 local Hud = require("@/drift/hud")
 local Heat: any = require("@/drift/heat")
+local Kick: any = require("@/drift/kick")
+Throttle.tech = Kick -- Clutch Kick torque surge + Shift Lock flags
 local DriftUI = require("@/drift/ui")
 local Sliders = require("@/drift/sliders")
 local Teleport = require("@/drift/teleport")
@@ -3473,7 +3475,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             want += 1
         elseif down and want > 1 and clock - DRIVE.last_shift >= 0.15 then
             local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
-            if pr == nil or pr <= DRIVE.limit_rpm - 400.0 then
+            if pr == nil or pr <= DRIVE.limit_rpm - 400.0 or Kick.force_rev_ok(pr, DRIVE.limit_rpm) then
                 want -= 1
             end
         end
@@ -3495,6 +3497,9 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         DRIVE.last_shift = clock
         DRIVE.rpm_peak = 0.0
         DRIVE.rpm_peak_at = clock
+        if want < old_g and mode == 2 then
+            Kick.on_downshift(veh, speed, old_g, want)
+        end
         vise.log(string.format("[driftify] GEAR %s %d->%d rpm=%.0f speed=%.1f%s model=%s",
             if mode == 1 then "AUTO" else "MANUAL", old_g, want, rpm, speed,
             if DRIVE.last_reason ~= "" then " (" .. DRIVE.last_reason .. ")" else "",
@@ -4069,6 +4074,7 @@ local function leave_vehicle(reason: string)
     SHOP_WALLET_DROP_UNTIL = 0.0
     SHOP_PENDING_STABLE = 0
     CFG.heat_leave(LAST_VEH)
+    Kick.reset(LAST_VEH)
     if not CFG.sticky then
         revert_active(reason)
     end
@@ -5269,7 +5275,11 @@ local function make_trans_menu(): any
     CFG.ui_rev_unlock = rev_unlock_row
     CFG.ui_rev_toggle = rev_toggle_row
     CFG.ui_rev_delay = rev_delay_row
-    return UI.menu("Transmission", { make_slider_interval_row(), mode_row, drift_gc_row, drift_up_row, drift_down_row, drift_cap_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row, rev_delay_row, range_row })
+    local trans = UI.menu("Transmission", { make_slider_interval_row(), mode_row, drift_gc_row, drift_up_row, drift_down_row, drift_cap_row, gear_row, up_rpm_row, down_rpm_row, up_key_row, down_key_row, up_pad_row, down_pad_row, rev_unlock_row, rev_toggle_row, rev_delay_row, range_row })
+    for _, r in ipairs(Kick.rows(UI)) do
+        table.insert(trans.rows, r)
+    end
+    return trans
 end
 
 local function make_assist_menu(): { any }
@@ -6682,6 +6692,7 @@ vise.on_tick(function(dt: number)
                 local prof = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS)
                 CFG.apply_heat(veh, prof.grip_values)
             end
+            Kick.update(veh, clock, is_open)
         end
     else
         if CUR_VKEY ~= nil then

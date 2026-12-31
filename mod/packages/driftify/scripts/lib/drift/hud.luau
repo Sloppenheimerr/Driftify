@@ -25,6 +25,12 @@ function H.assist_text(cfg: any, st: any): string
     if (s.hb or 1.0) < 0.99 then
         parts[#parts + 1] = string.format("HB %d%%", math.floor((s.hb or 1.0) * 100.0 + 0.5))
     end
+    if s.kick then
+        parts[#parts + 1] = "KICK"
+    end
+    if s.lock then
+        parts[#parts + 1] = "SHIFT LOCK"
+    end
     if #parts == 0 then
         return ""
     end

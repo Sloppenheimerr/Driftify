@@ -52,9 +52,10 @@ T.last_write = -99.0 -- T.t of the last power write
 T.perf_writes = 0 -- writes since driftify.luau last logged PERF
 T.log_writes = false -- diagnostic THR WRITE lines (set true to debug writes)
 T.last_features = nil
+T.tech = nil :: any -- optional drift/kick.luau: torque_mult() + flags() (Clutch Kick / Shift Lock)
 T.status = {
     mult = 1.0, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0,
-    eb = 0.0, sliding = false, rising = false,
+    eb = 0.0, sliding = false, rising = false, kick = false, lock = false,
 }
 
 local GUARD_K = { [0] = 0.0, [1] = 0.9, [2] = 1.7, [3] = 2.6 }
@@ -81,7 +82,7 @@ local HB_DEADBAND = 0.04
 local function blank_status(): any
     return {
         mult = 1.0, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0,
-        eb = 0.0, sliding = false, rising = false,
+        eb = 0.0, sliding = false, rising = false, kick = false, lock = false,
     }
 end
 
@@ -299,10 +300,24 @@ function T.update(veh: any, ctx: any)
             mult = math.clamp(m2, MUL_MIN, 1.15)
         end
     end
+    -- Clutch Kick / Shift Lock (drift/kick.luau): a brief torque surge on top
+    -- of the trim (km > 1), plus HUD flags for the ASSIST line.
+    local km = 1.0
+    local kick_on, lock_on = false, false
+    if T.tech ~= nil then
+        local okm, k = pcall(T.tech.torque_mult)
+        if okm and type(k) == "number" and k == k then
+            km = math.clamp(k, 1.0, 2.5)
+        end
+        local okf, a, b = pcall(T.tech.flags)
+        if okf then
+            kick_on, lock_on = a == true, b == true
+        end
+    end
     -- Write budget: each write re-arms the game's handling-cheat block, so no
     -- write at base power, a 2.5% deadband and at most ~10 small steps/s; big
     -- swings (guard step, lift, re-apply) go through at once (one per tick).
-    local eff = math.clamp(base * mult, 0.1, 20.0)
+    local eff = math.clamp(base * mult * km, 0.1, 20.0)
     local function do_write()
         if T.write ~= nil and veh ~= nil then
             T.perf_writes += 1
@@ -396,6 +411,7 @@ function T.update(veh: any, ctx: any)
     T.status = {
         mult = mult, thr = out.thr, thr_eff = shaped, slope = out.slope, guard = out.guard,
         eb = out.eb, hb = T.hb_f, sliding = feat.sliding, rising = feat.slip_rising,
+        kick = kick_on, lock = lock_on,
     }
 end
 

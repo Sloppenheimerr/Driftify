@@ -9,9 +9,29 @@ Older history up to and including v0.3 is kept below and in
 
 ---
 
-## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias + Tyre Heat
+## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias + Tyre Heat + Clutch Kick/Shift Lock
 
 ### Added
+
+- **Clutch Kick button + Shift Lock (F5 > Transmission submenu,
+  `drift/kick.luau`).**
+  - Clutch Kick: bindable key (default `C`, cycles) + pad (default None) that
+    dumps a brief torque surge through the throttle controller's power write:
+    `fCheatPowerIncrease = base x trim x km`, km = 1.75 at press decaying to
+    1.0 over 0.55 s (1.0 s cooldown). Works in any mode, also from standstill.
+    `Throttle.tech = Kick` is wired in the entry script; `throttle.luau` adds
+    the `km` multiplier and `status.kick` / `status.lock` flags.
+  - Shift Lock toggle (default OFF): in Manual mode, high-speed downshifts
+    (speed >= 7 m/s) are allowed up to 1.25x the rev limit and bite the rear
+    tyres for 0.28 s via `VEHICLE::SET_VEHICLE_HANDBRAKE` (control input
+    modifier on C0C, re-asserted at 20 Hz then cleared; 0.5 s cooldown).
+    Released on expiry, leave, vehicle switch and toggle-off. Hooks:
+    `Kick.force_rev_ok` in the Manual downshift guard and
+    `Kick.on_downshift` on the Manual downshift branch of `DRIVE.update`.
+  - HUD: the drift card ASSIST line adds `KICK` / `SHIFT LOCK`
+    (`drift/hud.luau` `assist_text`).
+  - Bindings/toggle saved separately in `driftify_kick_v1`; module-owned rows
+    appended to the Transmission menu (`Kick.rows(UI)` -> `trans.rows`).
 
 - **Tyre heat model (Options > Tyre heat model, OFF by default - enable to use).**
   New `drift/heat.luau`: four wheel temps (FL/FR/RL/RR, deg C) start cold
@@ -63,9 +83,9 @@ Older history up to and including v0.3 is kept below and in
   (Drivetrain helpers), `drift\steer.luau` (Steering Lock helper),
   `drift\susp.luau` (Drift Suspension + Brake Bias + stock backfill),
   `drift\heat.luau` (tyre heat model + toggle row), `drift\hud.luau` (HUD
-  payload emit moved here) and `drift\summary.luau` (APPLY log summary) to
-  keep the entry script under VISE's 262,144-byte source limit (entry now
-  260,467 B, 1,677 B headroom).
+  payload emit moved here), `drift\kick.luau` (Clutch Kick + Shift Lock) and
+  `drift\summary.luau` (APPLY log summary) to keep the entry script under
+  VISE's 262,144-byte source limit (entry now 260,908 B, 1,236 B headroom).
 
 ### Fixed
 
