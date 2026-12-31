@@ -1066,6 +1066,7 @@ local CONFIRM_SECONDS = 6.0
 
 -- Handling field lists (grips, stock capture, hashes, stats) live in drift/fields.luau.
 local Fields: any = require("@/drift/fields")
+local Susp: any = require("@/drift/susp")
 local GRIP_SETS: any = Fields.GRIP_SETS
 local APPLIED_FIELDS: { string } = Fields.APPLIED_FIELDS
 local FIELD_NAMES: { string } = Fields.FIELD_NAMES
@@ -2280,6 +2281,8 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         rear_grip_mult = 1.0,
         front_grip_mult = 1.0,
         steer_mult = 1.0,
+        susp_mult = 1.0,
+        brake_bias_mult = 1.0,
         low_speed_traction = s_traction,
     }
 
@@ -2304,6 +2307,10 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
                 p.front_grip_mult = p.front_grip_mult * ov
             elseif d.id == "steering_lock" then
                 p.steer_mult = p.steer_mult * ov
+            elseif d.id == "drift_suspension" then
+                p.susp_mult = p.susp_mult * ov
+            elseif d.id == "brake_bias" then
+                p.brake_bias_mult = p.brake_bias_mult * ov
             elseif d.id == "final_drive" then
                 p.final_drive_mult = p.final_drive_mult * ov
                 p.max_vel_mult = p.max_vel_mult * ov
@@ -2323,7 +2330,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
                     or k == "traction_loss_mult" or k == "final_drive_mult"
                     or k == "brake_mult" or k == "handbrake_mult" or k == "deform_mult"
                     or k == "grip_mult" or k == "rear_grip_mult" or k == "front_grip_mult"
-                    or k == "steer_mult" then
+                    or k == "steer_mult" or k == "susp_mult" or k == "brake_bias_mult" then
                     p[k] = p[k] * v
                 else
                     p[k] = v
@@ -2360,9 +2367,11 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
         and type(CFG.drive_layouts[car_key]) == "number" then
         drive_layout_mode = CFG.drive_layout_mode(drive_bias)
     end
+    local aux = Susp.values(stock, p.brake_bias_mult, p.susp_mult)
     return {
         drift_item = p.drift_item == true,
         reduce_grip = p.reduce_grip == true,
+        aux = aux,
         power = math.clamp(p.power_mult, 0.1, 20.0),
         top_speed_pct = math.clamp(p.top_speed_pct, -99.0, 100.0),
         max_flat_vel = math.clamp(s_max_vel * p.max_vel_mult, 1.0, 300.0),
@@ -2402,16 +2411,7 @@ local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: {
     }
 end
 
-local function summary_of(profile: { [string]: any }): string
-    return string.format(
-        "power=%.2fx speed%%=%.0f maxvel=%.1f trac=%.1f tbias=%.3f bias=%.2f drive=%.2f brake=%.2f hb=%.2f deform=%.2f tire=x%.2f front=x%.2f rear=x%.2f grip=%s kit=%s",
-        profile.power, profile.top_speed_pct, profile.max_flat_vel,
-        profile.low_speed_traction, profile.traction_bias, profile.drive_bias, profile.final_drive,
-        profile.brake_force, profile.handbrake_force, profile.deform_scale,
-        profile.grip_mult or 1.0, profile.front_grip_mult or 1.0, profile.rear_grip_mult or 1.0,
-        tostring(profile.reduce_grip), tostring(profile.drift_item)
-    )
-end
+local Summary: any = require("@/drift/summary")
 
 -- Game natives (called inside vise.on_tick / UI callbacks pumped by it)
 
@@ -2751,21 +2751,9 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
     if existing ~= nil then
         local incomplete = (existing :: any)._grip_incomplete == 1
         if not (incomplete and grip_core_level(veh) >= 2) then
-            -- Older saved stocks predate fHandBrakeForce (Handbrake Force): fill it in.
-            if (existing :: any).fHandBrakeForce == nil then
-                local v = get_handling(veh, "fHandBrakeForce")
-                if v ~= nil then
-                    (existing :: any).fHandBrakeForce = v
-                    save_stock()
-                end
-            end
-            -- Older saved stocks predate fSteeringLock (Steering Lock): fill it in.
-            if (existing :: any).fSteeringLock == nil then
-                local v = get_handling(veh, "fSteeringLock")
-                if v ~= nil then
-                    (existing :: any).fSteeringLock = v
-                    save_stock()
-                end
+            -- Older saved stocks predate newer fields: fill them in (drift/susp.luau).
+            if Susp.backfill(get_handling, veh, existing) then
+                save_stock()
             end
             return
         end
@@ -2779,18 +2767,7 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
                     copy[k] = v
                 end
             end
-            if copy.fHandBrakeForce == nil then
-                local v = get_handling(veh, "fHandBrakeForce")
-                if v ~= nil then
-                    copy.fHandBrakeForce = v
-                end
-            end
-            if copy.fSteeringLock == nil then
-                local v = get_handling(veh, "fSteeringLock")
-                if v ~= nil then
-                    copy.fSteeringLock = v
-                end
-            end
+            Susp.backfill(get_handling, veh, copy)
             STOCK[key] = copy
             save_stock()
             return
@@ -2831,6 +2808,11 @@ local Steer: any = require("@/drift/steer")
 local STEER_CTX = { get = get_handling, set = set_handling, stock = STOCK, save = save_stock }
 CFG.apply_steer_lock = function(veh: any, car_key: string?, mult: number, adopt_live: boolean?): boolean
     return Steer.apply(STEER_CTX, veh, car_key, mult, adopt_live)
+end
+-- Drift Suspension + Brake Bias re-assert (drift/susp.luau); writes only diffs.
+local AUX_CTX = { get_many = CFG.get_handling_many, set_many = CFG.set_handling_many }
+CFG.apply_aux = function(veh: any, aux: any): boolean
+    return Susp.apply(AUX_CTX, veh, aux)
 end
 
 -- Item hash currently installed in a mod slot on this vehicle (0 = none), or
@@ -3837,6 +3819,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     end
     plan("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
     plan("fBrakeForce", p.brake_force, 0.0, 100.0)
+    Susp.plan(plan, p) -- fBrakeBias + 4 Drift Suspension fields
     plan("fDeformationScale", p.deform_scale, 0.0, 10.0)
     plan("fHandBrakeForce", p.handbrake_force, 0.0, 100.0)
     local fd_field = p.final_drive
@@ -3943,6 +3926,10 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     else
         table.insert(mism, string.format("fSteeringLock x%.2f failed", steer_mult))
     end
+    -- Drift Setup rebuilds the handling block; re-assert suspension/brake bias.
+    if type(p.aux) == "table" then
+        CFG.apply_aux(veh, p.aux)
+    end
     return okn, total, mism
 end
 
@@ -3953,7 +3940,7 @@ local function apply_and_log(veh: any, profile: { [string]: any }, reason: strin
         Throttle.on_applied(profile.power)
     end
     vise.log(string.format("[driftify] APPLY %s model=%s ok=%d/%d %s%s",
-        reason, model_hex or "?", okn, total, summary_of(profile),
+        reason, model_hex or "?", okn, total, Summary.of(profile),
         if #mism > 0 then (" MISMATCH: " .. table.concat(mism, "; ")) else ""))
     return okn, total, mism
 end
@@ -3982,6 +3969,9 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
         pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, DRIFT_ITEM)
         DRIFT_ADDED[mkey] = nil
         CFG.apply_steer_lock(veh, mkey, prof.steer_mult or 1.0, true)
+        if type(prof.aux) == "table" then
+            CFG.apply_aux(veh, prof.aux)
+        end
     end
     APPLIED_TIERS[mkey] = tiers
     FD.sliders[mkey] = SLIDE.copy(mkey)
@@ -4033,6 +4023,9 @@ local function revert_active(reason: string)
             CFG.apply_steer_lock(veh, mkey, 1.0, false)
             pcall(vise.native.call, "VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE", "h,u32->", veh, DRIFT_ITEM)
             CFG.apply_steer_lock(veh, mkey, 1.0, true)
+            if type(prof.aux) == "table" then
+                CFG.apply_aux(veh, prof.aux)
+            end
         end
         pcall(vise.native.call, "VEHICLE::SET_VEHICLE_REDUCE_GRIP", "h,b->", veh, false)
     end
@@ -6697,16 +6690,23 @@ vise.on_tick(function(dt: number)
                 local ov = CFG.slider_overrides[CFG.cur_mkey]
                 local steer_on = (CUR_TIERS.steering_lock or 0) > 0 or (CUR_TIERS.drift_kit or 0) > 0
                     or (ov ~= nil and ov.steering_lock ~= nil)
-                if dmode ~= 0 or steer_on then
+                local aux_on = (CUR_TIERS.drift_suspension or 0) > 0 or (CUR_TIERS.brake_bias or 0) > 0
+                    or (ov ~= nil and (ov.drift_suspension ~= nil or ov.brake_bias ~= nil))
+                if dmode ~= 0 or steer_on or aux_on then
                     DRIVE.wheel_poll = (DRIVE.wheel_poll or 0.0) + dt
                     if DRIVE.wheel_poll >= 0.25 then
                         DRIVE.wheel_poll = 0.0
                         if dmode ~= 0 then
                             CFG.apply_drive_layout(veh, dmode)
                         end
-                        if steer_on then
+                        if steer_on or aux_on then
                             local prof = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS)
-                            CFG.apply_steer_lock(veh, CFG.cur_mkey, prof.steer_mult, false)
+                            if steer_on then
+                                CFG.apply_steer_lock(veh, CFG.cur_mkey, prof.steer_mult, false)
+                            end
+                            if aux_on then
+                                CFG.apply_aux(veh, prof.aux)
+                            end
                         end
                     end
                 else

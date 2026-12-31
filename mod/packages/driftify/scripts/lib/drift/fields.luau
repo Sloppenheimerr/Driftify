@@ -35,8 +35,13 @@ F.APPLIED_FIELDS = {
     "fFinalDriveRatio",
     "fSteeringLock",
     "fBrakeForce",
+    "fBrakeBias",
     "fHandBrakeForce",
     "fDeformationScale",
+    "fSuspensionCompDamp",
+    "fSuspensionReboundDamp",
+    "fSuspensionRaise",
+    "fAntiRollBarForce",
     "fTyreFrictionFront",
     "fTyreFrictionRear",
     "fTyreGripFrontPeak",
@@ -68,7 +73,12 @@ F.FIELD_NAMES = {
     "fMaxSpeedScale",
     "fDeformationScale",
     "fBrakeForce",
+    "fBrakeBias",
     "fHandBrakeForce",
+    "fSuspensionCompDamp",
+    "fSuspensionReboundDamp",
+    "fSuspensionRaise",
+    "fAntiRollBarForce",
     "fCustomSpeedMult0",
     "fNitrousLevel",
 }
@@ -81,6 +91,11 @@ F.STATS_FIELDS = {
     { "fDriveBiasFront", "Drive bias" },
     { "fSteeringLock", "Steer lock" },
     { "fLowSpeedTractionLossMult", "Low-speed trac" },
+    { "fBrakeBias", "Brake bias" },
+    { "fSuspensionRaise", "Susp raise" },
+    { "fSuspensionCompDamp", "Susp comp" },
+    { "fSuspensionReboundDamp", "Susp rebound" },
+    { "fAntiRollBarForce", "Anti-roll" },
 }
 
 return F

@@ -49,6 +49,10 @@ const UPGRADES = [
     desc: 'Handbrake force x1.25 / 1.60 / 2.00: stronger rear lock.' },
   { id: 'steering_lock', label: 'Steering Lock',        base: 2000,
     desc: 'Steering lock x1.10 / 1.20 / 1.30: more countersteer authority; stacks on the Drift Setup raise.' },
+  { id: 'drift_suspension', label: 'Drift Suspension',  base: 2500,
+    desc: 'Lower ride height; damper damping and anti-roll x1.15 / 1.30 / 1.50: calmer weight transfer, less body roll.' },
+  { id: 'brake_bias',   label: 'Brake Bias',            base: 1500,
+    desc: 'Front brake bias x0.92 / 0.84 / 0.76: more rear trail-brake rotation.' },
   { id: 'chassis',      label: 'Reinforced Chassis',    base: 1500,
     desc: 'Crash deformation x0.75 / 0.50 / 0.25: less body damage in impacts.' },
 ];

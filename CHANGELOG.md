@@ -9,7 +9,7 @@ Older history up to and including v0.3 is kept below and in
 
 ---
 
-## Unreleased - Drivetrain swap fix + Steering Lock
+## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias
 
 ### Added
 
@@ -20,10 +20,31 @@ Older history up to and including v0.3 is kept below and in
   steering lock itself, so the upgrade multiplies the car's current game base
   and stacks on that raise; the stock base is re-adopted whenever Drift Setup is
   added/removed, and a 4 Hz re-assert keeps the multiplier applied across
-  handling rebuilds. Mod Shop manifest now has 36 parts.
+  handling rebuilds.
+- **Drift Suspension upgrade (Handling tab + Mod Shop, F5/F6 slider).**
+  `fSuspensionCompDamp` / `fSuspensionReboundDamp` / `fAntiRollBarForce`
+  x1.15 / x1.30 / x1.50 tiers (base $2,500) and `fSuspensionRaise` drops
+  0.015 / 0.030 / 0.050 m (lower ride height); anti-roll floors at
+  0.15 / 0.30 / 0.50 on cars whose stock `fAntiRollBarForce` is 0. Per-car
+  slider `susp_mult` x0.50.. (dyn max = ride-height/damping ceiling). Fields
+  live in the suspension handling block (PSIN class `0xBDAF2DC0`, resolved
+  through the class descriptor global `0x06C3C4F8`), stock captured per car,
+  re-asserted after Drift Setup add/remove rebuilds and at 4 Hz while fitted.
+- **Brake Bias upgrade (Handling tab + Mod Shop, F5/F6 slider).**
+  `fBrakeBias` (drive block `0xEDF48412 + 0xB8`) x0.92 / 0.84 / 0.76 tiers
+  (base $1,500): more rear trail-brake rotation. Per-car slider
+  `brake_bias_mult` x0.50.. (dyn max = 1.0 / stock bias). Cars whose captured
+  stock bias is 0 tune from a 0.55 base and restore the captured 0 at 1.0x.
+- Stock migration now backfills every newer field (`fBrakeBias`, the 4
+  suspension fields, plus the earlier Handbrake/Steering Lock fields) into
+  existing saved stock captures via `drift\susp.luau`.
+- Mod Shop manifest regenerated: **42 parts** (Steering Lock, Drift Suspension
+  and Brake Bias I-III added since v0.4.0).
 - New Luau modules `drift\fields.luau` (field lists), `drift\drive.luau`
-  (Drivetrain helpers) and `drift\steer.luau` (Steering Lock helper) to keep the
-  entry script under VISE's 262,144-byte source limit.
+  (Drivetrain helpers), `drift\steer.luau` (Steering Lock helper),
+  `drift\susp.luau` (Drift Suspension + Brake Bias + stock backfill) and
+  `drift\summary.luau` (APPLY log summary) to keep the entry script under
+  VISE's 262,144-byte source limit (entry now 261,938 B).
 
 ### Fixed
 
@@ -40,8 +61,11 @@ Older history up to and including v0.3 is kept below and in
 
 ### Changed
 
-- `driftify-core` plugin version 0.3.1 (`drive_layout` RPC, `fSteeringLock`
-  field at drive-block +0x08; `gear` re-asserts an active drivetrain layout).
+- `driftify-core` plugin version 0.3.2 (`drive_layout` RPC; `fSteeringLock` at
+  drive-block +0x08, `fBrakeBias` at +0xB8, and `fSuspensionCompDamp` /
+  `fSuspensionReboundDamp` / `fSuspensionRaise` / `fAntiRollBarForce` in the
+  suspension block class `0xBDAF2DC0`; `gear` re-asserts an active drivetrain
+  layout).
 
 ---
 

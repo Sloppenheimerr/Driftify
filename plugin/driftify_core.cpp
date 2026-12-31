@@ -54,7 +54,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.1";
+constexpr const char* kPluginVersion = "0.3.2";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -117,6 +117,7 @@ constexpr std::size_t kBrakeDriveBiasScalarOffset = 0x60u;
 constexpr std::size_t kBrakeDriveBiasFrontOffset = 0x64u;
 constexpr std::size_t kBrakeDriveBiasRearOffset = 0x68u;
 constexpr std::size_t kBrakeForceOffset = 0xB4u;
+constexpr std::size_t kBrakeBiasOffset = 0xB8u;
 constexpr std::size_t kBrakeHandbrakeForceOffset = 0xCCu;
 constexpr std::size_t kBrakeTractionBiasOffset = 0x100u;
 constexpr std::size_t kBrakeLowSpeedTractionLossOffset = 0x108u;
@@ -129,6 +130,16 @@ constexpr std::size_t kBrakeTyreRearPeakOffset = 0x154u;
 constexpr std::size_t kBrakeTyreRearSlideOffset = 0x158u;
 constexpr std::size_t kBrakeTyreRearCurveOffset = 0x15Cu;
 constexpr std::size_t kBrakeRawReadMaxOffset = 0x210u;
+
+// Suspension handling block (PSIN class 0xBDAF2DC0, 240 bytes) from the same
+// car handling map. Class descriptor pointer global 0x06C3C4F8 (+0x68 key);
+// getter 0x03E32410 (`mov rax, [global]; ret`) is only used as a signature check.
+constexpr uintptr_t kSuspClassGetterRva = 0x03E32410u;
+constexpr uintptr_t kSuspClassGlobalRva = 0x06C3C4F8u;
+constexpr std::size_t kSuspCompDampOffset = 0x08u;
+constexpr std::size_t kSuspReboundDampOffset = 0x0Cu;
+constexpr std::size_t kSuspRaiseOffset = 0x9Cu;
+constexpr std::size_t kSuspAntiRollForceOffset = 0xACu;
 
 // Drivetrain layout (wheel drive) layout, GTA VI 1.0.2.1.
 constexpr std::size_t kC32WheelCountOffset = 0x94u;
@@ -166,6 +177,7 @@ constexpr uint32_t kFieldCheatPower = 0x8BF3CD78u;
 enum class StorageKind : uint8_t {
     handling_data_f32,
     brake_steer_block_f32,
+    suspension_block_f32,
     final_drive_f32,
     component_f32,
     cheat_power_f32,
@@ -185,12 +197,18 @@ struct FieldDesc {
 
 // Verified 1.0.2.1 vehicle handling & physics field table (same entries and
 // hashes as the VISE handling natives Driftify was built against).
-constexpr std::array<FieldDesc, 29> kFields = {{
+constexpr std::array<FieldDesc, 34> kFields = {{
     {"fInitialDriveMaxFlatVel", 0xF4AD9F47u, 0x97148F7Fu, StorageKind::handling_data_f32, kCompC10, (uint32_t)kHandlingMaxFlatVelOffset, 0.1f, 300.0f},
     // Drive block 0xEDF48412 +0x08 (PSIN fSteeringLock); max 2.0 rad.
     {"fSteeringLock", 0x662DE5FDu, 0xD9CD734Bu, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeSteeringLockOffset, 0.0f, 2.0f},
     {"fDriveBiasFront", 0x59B39F0Eu, 0xE2971AA2u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeDriveBiasFrontOffset, 0.0f, 1.0f},
     {"fBrakeForce", 0x23AC9FD3u, 0xE490391Bu, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeForceOffset, 0.0f, 100.0f},
+    {"fBrakeBias", 0xD676E1C4u, 0x14552442u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeBiasOffset, 0.0f, 1.0f},
+    // Suspension block 0xBDAF2DC0 (class descriptor via global 0x06C3C4F8).
+    {"fSuspensionCompDamp", 0xECA7DF6Au, 0xEFB55BA5u, StorageKind::suspension_block_f32, kCompC10, (uint32_t)kSuspCompDampOffset, 0.0f, 20.0f},
+    {"fSuspensionReboundDamp", 0xDD327A36u, 0xF92AD261u, StorageKind::suspension_block_f32, kCompC10, (uint32_t)kSuspReboundDampOffset, 0.0f, 40.0f},
+    {"fSuspensionRaise", 0x12BE7501u, 0x72D22009u, StorageKind::suspension_block_f32, kCompC10, (uint32_t)kSuspRaiseOffset, -0.25f, 0.10f},
+    {"fAntiRollBarForce", 0xB11E8672u, 0x71B90263u, StorageKind::suspension_block_f32, kCompC10, (uint32_t)kSuspAntiRollForceOffset, 0.0f, 10.0f},
     {"fHandBrakeForce", 0xF6FA7A7Bu, 0x4317F291u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeHandbrakeForceOffset, 0.0f, 100.0f},
     {"fLowSpeedTractionLossMult", 0xB209F2CAu, 0xC2D58F77u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeLowSpeedTractionLossOffset, 0.0f, 100.0f},
     {"fTractionBias", 0xEEBC66DBu, 0x26689441u, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeTractionBiasOffset, 0.0f, 1.0f},
@@ -280,6 +298,7 @@ struct State {
     uintptr_t ecs_pools_addr = 0;
     uintptr_t brake_class_global_addr = 0;
     uintptr_t brake_vtable_addr = 0;
+    uintptr_t susp_class_global_addr = 0;
 
     std::mutex mu;
     std::unordered_map<uintptr_t, uintptr_t> clones;
@@ -511,6 +530,8 @@ uint32_t handling_map_hash(uint32_t key) noexcept
 struct RpcLookup {
     bool brake_ready = false;
     uintptr_t brake_block = 0;
+    bool susp_ready = false;
+    uintptr_t susp_block = 0;
     bool tx_ready = false;
     uintptr_t tx = 0;
 };
@@ -623,6 +644,98 @@ uintptr_t find_brake_steer_block(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noe
     if (lk != nullptr) {
         lk->brake_ready = true;
         lk->brake_block = block;
+    }
+    return block;
+}
+
+// Looks up a handling block by class key in the car's handling map. The map is
+// open-addressed (groups of 16 ctrl bytes, keys at +0x10, indices at +0x14).
+// expect_vtable 0 skips the class-vtable check (block must still be readable).
+uintptr_t lookup_handling_block(uintptr_t map, uint32_t key, uintptr_t expect_vtable) noexcept
+{
+    uint32_t groups = 0u;
+    uintptr_t control = 0u;
+    uintptr_t blocks = 0u;
+    if (map < kMinValidPtr || !read_val(map + kHandlingMapGroupsOffset, groups) ||
+        groups == 0u || groups > kHandlingMapMaxGroups || (groups & (groups - 1u)) != 0u ||
+        !read_val(map + kHandlingMapControlOffset, control) || control < kMinValidPtr ||
+        !read_val(map + kHandlingMapBlocksOffset, blocks) || blocks < kMinValidPtr) {
+        return 0u;
+    }
+    const uint32_t hash = handling_map_hash(key);
+    const uint8_t tag = static_cast<uint8_t>(hash & 0x7Fu);
+    uint32_t g = hash >> 7;
+    for (uint32_t n = 0u; n < groups; ++n, ++g) {
+        const uintptr_t group =
+            control + static_cast<uintptr_t>(g & (groups - 1u)) * kHandlingMapGroupSize;
+        bool empty = false;
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            uint8_t ctrl = 0u;
+            if (!read_val(group + i, ctrl))
+                return 0u;
+            if (ctrl == 0x80u)
+                empty = true;
+            if (ctrl != tag)
+                continue;
+            uint32_t entry_key = 0u;
+            uint32_t index = 0u;
+            if (!read_val(group + 0x10u + static_cast<uintptr_t>(i) * 8u, entry_key) ||
+                entry_key != key ||
+                !read_val(group + 0x14u + static_cast<uintptr_t>(i) * 8u, index)) {
+                continue;
+            }
+            uintptr_t block = 0u;
+            uintptr_t vtable = 0u;
+            if (!read_val(blocks + static_cast<uintptr_t>(index) * sizeof(uintptr_t), block) ||
+                block < kMinValidPtr || !read_val(block, vtable)) {
+                return 0u;
+            }
+            if (expect_vtable != 0u && vtable != expect_vtable)
+                return 0u;
+            return block;
+        }
+        if (empty)
+            return 0u;
+    }
+    return 0u;
+}
+
+// Suspension handling block (PSIN class 0xBDAF2DC0) from the car's handling map:
+// same lookup as the brake/steer block, key read from the class descriptor.
+uintptr_t resolve_suspension_block_live(uintptr_t veh_ptr) noexcept
+{
+    if (!g_state.handling_map || veh_ptr < kMinValidPtr ||
+        g_state.susp_class_global_addr < kMinValidPtr || g_state.faulted.load()) {
+        return 0u;
+    }
+    uint32_t entity_id = 0u;
+    if (!read_val(veh_ptr + kEcsHandleOffset, entity_id))
+        return 0u;
+    EntityCompCall call{g_state.handling_map, entity_id, 0u};
+    if (!guarded_entity_comp(&call)) {
+        note_fault("handling_map");
+        return 0u;
+    }
+    const uintptr_t map = call.result;
+    if (map < kMinValidPtr)
+        return 0u;
+    uintptr_t klass = 0u;
+    uint32_t key = 0u;
+    if (!read_val(g_state.susp_class_global_addr, klass) || klass < kMinValidPtr ||
+        !read_val(klass + kBrakeClassKeyOffset, key)) {
+        return 0u;
+    }
+    return lookup_handling_block(map, key, 0u);
+}
+
+uintptr_t find_suspension_block(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexcept
+{
+    if (lk != nullptr && lk->susp_ready)
+        return lk->susp_block;
+    const uintptr_t block = resolve_suspension_block_live(veh_ptr);
+    if (lk != nullptr) {
+        lk->susp_ready = true;
+        lk->susp_block = block;
     }
     return block;
 }
@@ -1070,6 +1183,14 @@ bool resolve_field_target(uintptr_t veh_ptr, const FieldDesc& field, ResolvedTar
             out.aux_addr = block + kBrakeDriveBiasRearOffset;
         return true;
     }
+    case StorageKind::suspension_block_f32: {
+        const uintptr_t block = find_suspension_block(veh_ptr, lk);
+        if (block < kMinValidPtr)
+            return false;
+        out.component_addr = block;
+        out.target_addr = block + field.offset;
+        return true;
+    }
     case StorageKind::final_drive_f32: {
         const uintptr_t tx = resolve_transmission(veh_ptr, lk);
         if (tx == 0u)
@@ -1161,6 +1282,7 @@ bool read_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
         return true;
     case StorageKind::component_f32:
     case StorageKind::handling_data_f32:
+    case StorageKind::suspension_block_f32:
     case StorageKind::final_drive_f32:
         if (!std::isfinite(raw))
             return false;
@@ -1177,6 +1299,7 @@ bool write_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
     switch (field.kind) {
     case StorageKind::component_f32:
     case StorageKind::handling_data_f32:
+    case StorageKind::suspension_block_f32:
     case StorageKind::final_drive_f32:
         return write_val(target.target_addr, value);
     case StorageKind::brake_steer_block_f32: {
@@ -1301,6 +1424,23 @@ bool bind_image() noexcept
         }
     }
 
+    // Suspension handling block class getter (PSIN class 0xBDAF2DC0).
+    bool susp_ok = false;
+    if (in_image(kSuspClassGetterRva, 8u)) {
+        uint8_t getter_sig[8]{};
+        susp_ok = read_bytes(base + kSuspClassGetterRva, getter_sig, sizeof(getter_sig)) &&
+                  getter_sig[0] == 0x48 && getter_sig[1] == 0x8B && getter_sig[2] == 0x05 &&
+                  getter_sig[7] == 0xC3;
+        if (susp_ok) {
+            int32_t disp = 0;
+            std::memcpy(&disp, getter_sig + 3, sizeof(disp));
+            const uint64_t target =
+                static_cast<uint64_t>(static_cast<int64_t>(base + kSuspClassGetterRva + 7) +
+                                      static_cast<int64_t>(disp));
+            susp_ok = target == base + kSuspClassGlobalRva;
+        }
+    }
+
     // Gearbox component resolver (GearboxComp -> transmission +0x10).
     bool gearbox_ok = false;
     if (in_image(kGearboxCompRva, sizeof(kEntityCompPrologue))) {
@@ -1323,6 +1463,8 @@ bool bind_image() noexcept
         g_state.brake_class_global_addr = base + kBrakeClassGlobalRva;
         g_state.brake_vtable_addr = base + kBrakeClassVtableRva;
     }
+    if (susp_ok)
+        g_state.susp_class_global_addr = base + kSuspClassGlobalRva;
     if (gearbox_ok) {
         g_state.gearbox_comp =
             reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kGearboxCompRva);
@@ -1330,9 +1472,10 @@ bool bind_image() noexcept
     g_state.resolved = true;
     char line[224]{};
     std::snprintf(line, sizeof(line),
-                  "driftify-core %s ready: image=0x%llX brake_block=%s gearbox=%s",
+                  "driftify-core %s ready: image=0x%llX brake_block=%s susp_block=%s gearbox=%s",
                   kPluginVersion, static_cast<unsigned long long>(base),
-                  brake_ok ? "ok" : "unavailable", gearbox_ok ? "ok" : "unavailable");
+                  brake_ok ? "ok" : "unavailable", susp_ok ? "ok" : "unavailable",
+                  gearbox_ok ? "ok" : "unavailable");
     log_text(VISE_LOG_INFO, line);
     return true;
 }

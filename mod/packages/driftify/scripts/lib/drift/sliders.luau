@@ -73,6 +73,20 @@ function S.dyn_max(d: any, stock: any, grip_all: { string }, grip_def: { [string
         -- fHandBrakeForce limit 100 = stock x mult
         local s = sn("fHandBrakeForce", 0.7)
         return if s > 0.001 then math.min(d.max, ceil_step(100.0 / s)) else d.max
+    elseif id == "brake_bias" then
+        -- fBrakeBias limit 1.0 = base x mult (stock 0 tunes from the 0.55 base)
+        local s = sn("fBrakeBias", 0.55)
+        if s <= 0.01 then
+            s = 0.55
+        end
+        return math.min(d.max, ceil_step(1.0 / s))
+    elseif id == "drift_suspension" then
+        -- fSuspensionRaise limit -0.25 = drop 0.10 x (mult - 1); damping limits
+        local sr = sn("fSuspensionRaise", 0.0)
+        local sc = math.max(sn("fSuspensionCompDamp", 0.30), 0.01)
+        local sb = math.max(sn("fSuspensionReboundDamp", 0.65), 0.01)
+        local m1 = 1.0 + (sr + 0.25) / 0.10
+        return math.min(d.max, ceil_step(math.min(m1, 20.0 / sc, 40.0 / sb)))
     end
     return d.max
 end
