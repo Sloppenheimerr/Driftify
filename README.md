@@ -3,7 +3,7 @@
 Discord: PimpinOverSimpin
 
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
-(Vodka Continued / LMB - LarpMoreBetter). Version **0.2.0**.
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.3.0**.
 
 Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small
 native helper plugin (`driftify-core.asi`). It does **not** patch
@@ -18,17 +18,18 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau`, `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, loaded with `require("@/driftify_scoring")`), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
 | `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
 | `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
 | `third_party\vise\include\vise.h` | VISE public C ABI header (needed to build the plugin) |
 | `third_party\vise\LICENSE` | VISE MIT license text |
 | `tools\gen_modshop_manifest.js` | Regenerates `modshop\driftify.modshop.json` (24 parts) byte-for-byte |
-| `tools\build_unstable.ps1` | Builds the plugin and packages the share layout as `dist\Driftify-Mod-unstable.zip` (used by the GitHub workflow) |
+| `tools\build_unstable.ps1` | Builds the plugin and packages the share layout (incl. `scripts\lib\**`) as `dist\Driftify-Mod-unstable.zip` (used by the GitHub workflow) |
+| `tools\build_release.ps1` | Builds the release share package `dist\Driftify-Mod.zip` (attached to GitHub releases) |
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
-| `CHANGELOG.md` | Additions and changes log (only the changes since the last posted website build) |
+| `CHANGELOG.md` | v0.3.0 lists only the differences from v0.2; older history follows below |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
 
 The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
@@ -83,30 +84,64 @@ folder.
   all overrides on the current car (two-step confirm), and **Reset car to stock**
   clears them too. The tune shortcut is rebindable in Options and is kept
   distinct from the main menu shortcut (F5 / LB + D-Pad Right).
+- **Drift scoring & Club:** every 20 Hz sample produces a smoothed **slide
+  quality** (0-1) from slip angle, speed, driver intent (throttle / handbrake /
+  feint, 0.30 s intent grace) and steering (0.30 s grace), with a small penalty
+  for rotating out fast at a big angle. A slide needs at least 6 m/s (~22 km/h),
+  15-155 deg slip (deep angles score; straight reverse is excluded) and 0.12 s
+  of hold to start scoring. Points = 10 x metres slid x quality x distance
+  multiplier (steps every 15 m of quality-weighted slide, +0.5 per step, cap
+  x5.0) x angle bonus (x1.0 at 15 deg to x2.0 at 60 deg). A combo banks only
+  after **1.4 s settled**: neutral crossings, transitions, brief throttle lifts
+  and spin pauses pause scoring but keep the combo alive. Only hard impacts
+  cancel (8+ health points or 8+ m/s speed loss in one sample on contact; 1.2 s
+  lock) - light scrapes do not. Throttle/brake/handbrake are read as 0-1
+  analog triggers (`PAD::GET_CONTROL_NORMAL`) and steering from the analog pad
+  axis, with keyboard and digital fallbacks. The log names the gate that
+  paused or cancelled a combo (`DRIFT GAP reason=...`, `DRIFT RESUME`,
+  `DRIFT CANCEL crash ...`). The logic lives in `scripts\lib\driftify_scoring.luau`
+  (`SC.cfg` holds every tunable).
+- **Trick bonuses (into the live combo):** manji / transition chains (+150 x
+  chain, cap x5), spins 180/360/540/720 (+150/+500/+900/+1400, tracked through
+  the signed slip sweep so 180 + rolling back + next 180 = 360/540), and
+  donuts (+300 per revolution after 0.5 s steady rotation at 6-14 m/s). A spin
+  locks out manji while it is in progress. Additive trick-multiplier hooks are
+  wired but 0.0 for now (bonus points only).
+- **F5 > Scoring (also Club > Scoring):** presets **Casual / Balanced /
+  Strict**, live sliders for Min speed, Min slip, Combo grace, Points per
+  metre, Angle bonus max, Distance mult cap and Trick bonus scale, plus a
+  Trick bonuses toggle. Changes apply on the next sample and are saved in
+  `driftify_scoring_v1`.
 - Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
-  **Engine Power** (×1.4/1.9/2.5), **Take-Off Acceleration** (final drive
+  **Engine Power** (×1.4/1.9/2.5), **Take-Off Acceleration (WIP)** (final drive
   ×1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier — same
-  top speed, more wheel torque; leaves the gearbox on Stock Auto), **Top Speed**
+  top speed, more wheel torque; leaves the gearbox on Stock Auto; marked WIP —
+  not working properly at the moment), **Top Speed**
   (+8/16/25% plus max flat vel ×1.08/1.18/1.30), **Brake Force** (`fBrakeForce`
   ×1.15/1.30/1.50), **Reinforced Chassis** (`fDeformationScale`
   ×0.75/0.50/0.25), plus the Traction submenu **Low-Speed Traction** and
-  **High-Speed Traction**.
+  **High-Speed Traction** (working; no longer WIP).
 - Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item.
   **T2** adds the game's reduce-grip flag (`SET_VEHICLE_REDUCE_GRIP`, lower
   grip). **T3** keeps reduce-grip and adds the 1.2x engine power tune. Drift
   Kit no longer takes over inputs or changes the default transmission mode;
   Stock Auto stays the default for cars with no saved mode.
 - Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /
-  Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads.
-  **Reverse Only** is a one-time purchasable unlock (default $5,000, editable
-  on the Prices tab) that reveals an ON/OFF toggle and a **Reverse delay**
-  slider (0.00–1.00 s, default 0.00). ON forces reverse gear whenever the
-  brake/reverse input is held, even while rolling forward, in all transmission
-  modes (including Stock Auto); the same-frame fast path engages on the first
-  tick at 0.00 s, and the plugin's `rev` RPC pins the transmission ratio
-  index/blend to reverse each tick so reverse torque applies immediately
-  instead of after the stock gear-change pause. OFF keeps the stock
-  brake/reverse behavior.
+  Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads (custom
+  drivetrain modes tested working). **Reverse Only** is a one-time purchasable
+  unlock (default $5,000, editable on the Prices tab) that reveals an ON/OFF
+  toggle and a **Reverse delay** slider (0.00-1.00 s, default 0.00) — marked
+  **WIP**: reverse timing is not working at the moment. ON pins the game's own
+  gear range to reverse (index 0) while the brake/reverse input is held and
+  restores the stock range on release; a stale reverse-only lock is restored by
+  a tick self-heal and the **Reset gearbox range** row (also restarts a stalled
+  engine).
+- **WIP labels in the menus (v0.3.0):** **Drivetrain (WIP)** — switching
+  drivetrains does not work at the moment; **Reverse delay / Reverse Only
+  (WIP)** — reverse timing not working at the moment; **Take-Off Acceleration
+  (WIP)** — not working properly at the moment; **Kerosene drivetrain (WIP)** —
+  hand-off not fully tested yet. Low-Speed Traction and High-Speed Traction are
+  no longer WIP (working).
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.
@@ -179,9 +214,13 @@ tooling (not shipped in this repository).
 Keep `scripts\driftify.luau` under **262,144 bytes** (VISE's default
 `max_source_bytes`): a larger package entry file is skipped at load with only a
 `Luau package not loaded ... over the 262144-byte source limit` warning, so the
-menu, HUD cards and startup notices all disappear. `tools\build_unstable.ps1`
-fails the build above that limit, and `.gitattributes` keeps the script LF on
-checkout so Windows CRLF conversion cannot push it over.
+menu, HUD cards and startup notices all disappear. Package-local modules under
+`scripts\lib\` have the same per-file limit and are loaded with
+`require("@/<name>")`; bare `require("name")` resolves VISE's shared
+`scripts\lib` instead. `tools\build_unstable.ps1` and `tools\build_release.ps1`
+fail the build above that limit and copy `scripts\lib\**` into the package, and
+`.gitattributes` keeps `*.luau` LF on checkout so Windows CRLF conversion cannot
+push it over.
 
 ### Unstable build (GitHub)
 
@@ -203,17 +242,28 @@ powershell -ExecutionPolicy Bypass -File tools\build_unstable.ps1
 # -> dist\Driftify-Mod-unstable.zip  (add -SkipPluginBuild to reuse the built .asi)
 ```
 
+### Release build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
+# -> dist\Driftify-Mod.zip  (add -SkipPluginBuild to reuse the built .asi)
+```
+
+The release zip is attached as the `Driftify-Mod.zip` asset of the named GitHub
+release (`v0.3` for version 0.3.0).
+
 ---
 
 ## Updating the installed mod / distribution
 
-- Installed package: `%LOCALAPPDATA%\vodka-continued\packages\driftify\`.
-  - `scripts\driftify.luau` hot-reloads when saved.
+- Installed package: `%LOCALAPPDATA%\vodka-continued\packages\driftify\`
+  (`%LOCALAPPDATA%\larp-more-better\bin\packages\driftify\` in LMB).
+  - `scripts\driftify.luau` and `scripts\lib\*.luau` hot-reload when saved.
   - `plugins\driftify-core.asi`, `vise.mod.json` and `modshop\driftify.modshop.json`
     changes take effect on the next game start.
-- Share package (local, not in this repo): build the plugin, copy
-  `mod\packages\driftify\` over `Driftify-Mod\files\packages\driftify\`, then
-  re-zip `Driftify-Mod\` as `Driftify-Mod.zip`.
+- Release zip: `tools\build_release.ps1` stages `mod\packages\driftify\` (incl.
+  `scripts\lib\`), the plugin binary, installer, docs and reference source into
+  `dist\Driftify-Mod.zip`, which is attached to the GitHub release.
 - **Release versions drive the update notice:** bump `version` in
   `mod\packages\driftify\vise.mod.json` when publishing a release. The script
   sends that version with the `update_check` RPC; the latest non-prerelease
@@ -231,35 +281,25 @@ powershell -ExecutionPolicy Bypass -File tools\build_unstable.ps1
 
 ## Known issues
 
-- **Engine Power not working / applied to every car / surviving Reset — fixed
-  in this snapshot.** Root cause: the core plugin's power getter returned 1.0
-  after the game had consumed the pending `C0C+0xB8` write, so the script
-  believed a boosted car was already stock and skipped restoring it on Reset;
-  the live delta is now read from `C0C+0x78`. Each car keeps its own `C0C`
-  component and its own cloned handling data (`C10+0x18`), so another car
-  (even the same model) stays stock. Verified live: upgrade 1.0x → 1.4x
-  (`C0C+0x78` 0.0 → 0.4), another FR36 0.0, Reset back to 0.0.
-- **Top Speed capped at the stock speed — fixed in this snapshot.** Root
-  cause: the profile re-apply wrote the stock final drive back while the game
-  divides it by the max-speed factor (`C10+0x8C`), cancelling the gearing
-  change. The script now writes `(stock × Take-Off) ÷ live max-speed factor`
-  and a 0.05 s watcher keeps the product invariant. Verified live on the FR36:
-  Top Speed Tier 3 → max-speed factor 1.25, final drive 4.921 → 3.937,
-  estimated max speed 81.02 → 92.34.
-- **Drivetrain now switches FWD / AWD / RWD - fixed in this snapshot.** Root
-  cause of the old no-op: the FR36 stock front bias is already 0.0/1.0 (pure
-  RWD), so scaling it toward RWD never changed anything. Drivetrain is now a
-  Drift tab submenu: one-time `$5,000` unlock, then a per-car Layout row cycling
-  **RWD -> AWD -> FWD** with absolute `fDriveBiasFront` 0.00 / 0.50 / 1.00
-  written to the real brake/steer pair (`+0x64` / `+0x68`) **and** the
-  normalized `fDriveBias` scalar (`+0x60`) the game's handling refresh uses to
-  re-derive that pair. Per-car values are saved in
-  `driftify_car_tiers_v2.drive_layouts`; the unlock lives in `driftify_cfg_v2`.
-  The row badge, Stats > Drive bias and the speedometer layout line all update.
-- **Mod shop rows can show "Out of Stock" / a stale price — open, workaround:**
-  select the item and press BUY / Enter / pad A; Driftify's script intercepts
+- **Drift score HUD card readability:** the live combo card works but is hard
+  to read — the trick flash (third line, shown for 1.8 s after a trick) and the
+  distance multiplier (folded into "Dist x1.5") are easy to miss. A readability
+  rework is planned for a later release.
+- **Mod shop prices:** Driftify's price sync with the Mod Shop page is not fully
+  reliable yet. Rows can show "Out of Stock" or a stale price; workaround:
+  select the item and press BUY / Enter / pad A — Driftify's script intercepts
   the purchase, charges the Driftify wallet at the F5 price and applies the
   tier.
+- **Drivetrain (WIP):** switching RWD / AWD / FWD writes `fDriveBiasFront` /
+  `fDriveBiasRear` and the `fDriveBias` scalar and reads back correctly, but
+  the game's actual torque split does not follow yet (an AWD car switched to
+  RWD still spins all four wheels). Marked WIP in the menu.
+- **Reverse timing (WIP):** Reverse Only / Reverse delay is not working at the
+  moment; marked WIP in the menu. A stale reverse-only gearbox lock can be
+  cleared from F5 > Transmission > **Reset gearbox range**.
+- **Take-Off Acceleration (WIP):** marked WIP in the menu — not working
+  properly at the moment.
+- **Kerosene drivetrain hand-off (WIP):** not fully tested yet.
 
 ---
 

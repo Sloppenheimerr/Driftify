@@ -1,227 +1,141 @@
 # Driftify — Changelog
 
 All notable changes to **Driftify** (GTA VI 1.0.2.1, stock VISE 1.2.x).
-Official mod version: **0.2.0**. Newest entries are on top.
+Official mod version: **0.3.0**.
 
-**This changelog lists ONLY the changes since the last posted website build**
-(`Driftify-Mod.zip` posted 2026-12-29: VISE 1.2.0 bundled in the zip, ui_kit
-F5 menu, 7 upgrades × 3 tiers = 21 tiers, 57 ModShop labels, 168,672-byte
-script). Older history (everything up to and including the "Stock-VISE package
-build (Route 2)" snapshot, which is the posted build) is kept in
+**v0.3.0 lists ONLY the differences from v0.2** (the previous release).
+Older history up to and including v0.2 is kept below and in
 `CHANGELOG-full-history.md` in the source tree.
 
 ---
 
-## 2026-12-30 - Fix: Drivetrain layout could be reverted by the game's handling refresh
-
-### Fixed
-- **RWD / AWD / FWD switch now updates the whole drive-bias state, not just the
-  derived pair.** The plugin wrote `fDriveBiasFront` / `fDriveBiasRear` at the
-  brake/steer block `+0x64` / `+0x68`, but the game also keeps the normalized
-  `fDriveBias` scalar at `+0x60`; its handling functor (`0xEF9B30`) re-derives
-  the `+0x64` / `+0x68` pair from that scalar. Writes from the menu could
-  therefore read back correctly and then be restored to stock on the game's
-  next handling refresh. The plugin now writes `+0x60` together with `+0x64`
-  and `+0x68`, so the selected layout (RWD 0/1, AWD 1/1, FWD 1/0) stays intact
-  and reaches the game's drive data (`0x5191270`) split and per-axle drive
-  flags.
-
-### Tests
-- Plugin regression test now checks the `+0x60` scalar alongside `+0x64` /
-  `+0x68` for both direct `set` and batched `set_many`
-  (`RESULT failures=0`). Unstable build only; stable `v0.2` untouched.
-
----
-
-## 2026-12-30 - Tune page: per-car upgrade sliders + Prices moved to F6 / LB+Left
+## 2026-12-30 - v0.3.0 (changes since v0.2)
 
 ### Added
-- **Separate Tune page (Direct2D):** opens with **F6** or **LB + D-Pad Left** by
-  default (main F5 page remains F5 / LB + D-Pad Right). Only one page is open at
-  a time; the other shortcut switches straight to it, game controls are blocked
-  while either page is open, and both hide HUD cards/notices while open. The
-  loaded startup card's second line now shows `Tune: F6 / LB+Left | v0.2.0`.
-- **Sliders tab:** continuous per-car sliders for every upgrade where one
-  applies: **Drift Kit** stage 0-3 (`0/3`-`3/3`), **Engine Power** x0.50-5.00,
-  **Low-Speed Traction** x0.00-1.00, **High-Speed Traction** x1.00-2.50,
-  **Take-Off Acceleration** x1.00-2.00 (gears + matching max flat speed),
-  **Top Speed** +0-50% (max flat speed follows as x(1 + pct * 0.012)), **Brake
-  Force** x1.00-2.50 and **Reinforced Chassis** deformation x0.10-1.00. Steps
-  are 0.05 (top speed 1%, Drift Kit 1 stage); values are applied live and
-  verified by readback like tier purchases.
-- **Per-car slider overrides:** with no override a slider shows the value
-  derived from the current tier (or stock); moving it saves a per-car override
-  in `driftify_car_tiers_v2.slider_overrides` that replaces that upgrade's tier
-  value (Drift Kit affects kit fit, reduce-grip and its 1.2x T3 power multiplier;
-  Engine Power multiplies with the Drift Kit T3 bonus). Sliding back to the
-  tier value clears the override; matching tier/stock values are marked
-  `[tier]`, custom values `[custom]`. Overrides persist per specific car, apply
-  on entry under the same auto-apply / options rules as other tuning, are part
-  of the cached-entry fast path, and are cleared by **Reset sliders to tiers**
-  (two-step confirm) or **Reset car to stock**.
-- **Prices moved to the Tune page:** the main F5 page now has four tabs
-  (Drift / Handling / Stats / Club); the existing price sliders, keypad entry
-  and "Set all prices to $0" live in the Tune page's second tab (Sliders /
-  Prices). Price sync, tier badges, unlock price badges and mod-shop price
-  pushes behave as before.
-- **Rebindable Tune shortcut:** new Options rows **Tune key (keyboard)** and
-  **Tune key (controller)** cycle F6 / F8 / F9 / HOME / INSERT / END and
-  LB+Left / RB+Left / RB+Right / LS+RS while skipping the main shortcut; the
-  main shortcut cycles skip the tune binding too. Both save under
-  `driftify_cfg_v2` (`tune_key`, `tune_pad`); old configs get F6 / LB+Left
-  (or the next free key/pad if their main binding already uses it).
 
-### Tests
-- Offline logic harness adds tune-page coverage: four main tabs, Sliders +
-  Prices placement, all eight slider rows, every slider's applied effect,
-  Drift Kit + Engine Power stacking, Top Speed max-vel scaling, per-car
-  isolation, override persistence, sliding back to a tier value, two-step
-  Reset sliders, Reset car clearing sliders, default/rebound F6/LB+Left
-  shortcut polling and key/pad cycles skipping collisions
-  (`RESULT failures=0`).
-- Script remains below VISE's 262,144-byte source cap (253,503 bytes LF;
-  ~260.2 KB if checked out CRLF) and `luau-compile` passes.
-
----
-
-## 2026-12-30 — Fix: unstable script skipped over VISE's 262,144-byte source limit
-
-### Fixed
-- **No Driftify loading card, HUD cards or F5 menu after the startup/update
-  notice update:** the new code grew `scripts\driftify.luau` to 270,035 bytes
-  and VISE's default Luau package limit is **262,144 bytes**. The host logged
-  `Luau package not loaded: driftify/scripts/driftify.luau is over the
-  262144-byte source limit` and skipped the package; the plugin loaded fine, so
-  only the script (menu, cards, notices, updates) was missing.
-- **Script trimmed back to 252,321 bytes (LF; ~258.9 KB if checked out CRLF)**
-  by condensing/removing verbose full-line comment blocks and decorative
-  comment rules only — no behavior or logic changes. Offline logic tests and
-  UI-layer tests still pass (`RESULT failures=0`); `luau-compile` passes.
-- **Guardrails added:** `tools\build_unstable.ps1` now throws when
-  `scripts\driftify.luau` exceeds 262,144 bytes so an unstable zip cannot ship
-  with a package the default VISE config will skip; `.gitattributes` forces
-  `*.luau` to LF on checkout so CRLF conversion cannot push it over.
-
----
-
-## 2026-12-30 — Startup loading report, "Driftify Loaded" notice + update notification
-
-### Added
-- **Startup loading card (Direct2D, top-centre):** the first tick shows a
-  click-through notice with a progress bar and real steps: **12%** saved
-  settings → **38%** Driftify Core connection (with plugin version, or an
-  offline notice) → **66%** Mod Shop labels registered → **88%** Mod Shop page
-  → **100%**. It then turns green and shows **"Driftify Loaded"** with
-  **"Press F5 or LB+Right"** (the current rebind is used when the menu shortcut
-  was changed; defaults read exactly `F5 or LB+Right`) for 4.5 s. The notice is
-  hidden/paused while the F5 menu is open and never takes input.
-- **GitHub update notification:** after the loaded message, an amber
-  **"UPDATE AVAILABLE / Driftify needs an update"** card shows `You have
-  v<current> | Latest is v<latest>` and the GitHub releases download line for
-  12 s when a newer stable release exists. The plugin starts one background
-  WinHTTP request to
-  `https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest`
-  (`update_check` RPC) and reports `checking` / `done` / `error`; the script
-  polls it from the tick, so the game never waits on the network. Only the
-  release tag and `html_url` are read — nothing is downloaded or written.
-  Offline, rate-limited or unsupported-plugin checks stay silent; equal/older
-  versions show no notice. The rolling `unstable` pre-release is ignored; the
-  current version comes from `vise.mod.json` (`vise.mod.version`), with a
-  plugin fallback. `DRIFTIFY_UPDATE_URL` overrides the request URL for local
-  update-server tests.
-- Script logs `[driftify] BOOT <pct>% ...`, the exact loaded line
-  `[driftify] Driftify Loaded, Press F5 or LB+Right`, `UPDATE NEEDED ...` /
-  `UPDATE up to date ...` / timeout lines, and the plugin logs
-  `[driftify] update check: <current> -> latest <latest> ...`.
+- **F5 Scoring menu** (Drift > Scoring and Club > Scoring): **Casual /
+  Balanced / Strict** presets, live sliders for Min speed, Min slip, Combo
+  grace, Points per metre, Angle bonus max, Distance mult cap and Trick bonus
+  scale, plus a Trick bonuses ON/OFF toggle. The badge shows the active preset
+  or Custom after manual changes; everything applies on the next sample and is
+  saved under `driftify_scoring_v1`.
+- **Trick bonus layer** (points go straight into the live combo):
+  - Manji / transition chains: a slide-direction flip after 1.2 m on the
+    previous side pays +150 x chain length (cap x5: 150/300/450/600/750),
+    shown as `MANJI xN`.
+  - Spins: 180 = +150, 360 = +500, 540 = +900, 720 = +1400, tracking the
+    signed slip sweep through deep angles and rolling backwards, so the GTA
+    360 flow (180 deg, roll back in the same direction, next 180 deg) pays
+    360/540. Manji is locked out while a spin is in progress.
+  - Donuts: +300 per revolution after 0.5 s of steady rotation (6-14 m/s,
+    >= 25 deg slip, >= 35 deg/s yaw, 0.45 s grace).
+  - Additive trick-multiplier hooks are wired but set to 0.0 for now (bonus
+    points only).
+- **Scoring core as a package module:** new
+  `scripts\lib\driftify_scoring.luau` (`SC.cfg` tunables, slide-quality
+  math, analog input layer, crash guard, combo lifecycle, tricks). The entry
+  script loads it with `require("@/driftify_scoring")` (bare `require`
+  resolves VISE's shared `scripts\lib`). Every file keeps its own
+  262,144-byte VISE source limit: entry ~244 KB (~18 KB headroom), module ~25 KB.
+- **Tune page (F6 / LB + D-Pad Left):** Sliders and Prices tabs. Per-car
+  upgrade sliders for Drift Kit stage, Engine Power, Low/High-Speed Traction,
+  Take-Off Acceleration, Top Speed, Brake Force, Reinforced Chassis with
+  saved per-car overrides (`slider_overrides`), "Reset sliders to tiers", and
+  the Prices tab moved to the Tune page.
+- **Transmission additions:** purchasable **Reverse Only** unlock (default
+  $5,000) with ON/OFF toggle and **Reverse delay** slider (0.00-1.00 s), and a
+  **Reset gearbox range** row that restores the stock gear range and restarts
+  a stalled engine.
+- **Startup loading report and update notice:** top-centre progress card
+  (saved settings -> Driftify Core -> Mod Shop labels -> Mod Shop page), then
+  "Driftify Loaded" with the current shortcut; a background check compares
+  `vise.mod.json` version with the latest stable GitHub release and shows an
+  update card when a newer tag exists.
+- **Rolling GitHub unstable build:** `tools\build_unstable.ps1` +
+  `.github\workflows\unstable.yml` publish `Driftify-Mod-unstable.zip` to the
+  `unstable` pre-release (with `BUILD-UNSTABLE.txt`). New
+  `tools\build_release.ps1` builds the release zip `dist\Driftify-Mod.zip`;
+  both scripts now copy `scripts\lib\**` into the package.
 
 ### Changed
-- `driftify_overlay.hpp`: HUD view-model gained a third `notice` card
-  (`title`, `value`, `lines`, `tone`, `progress`) rendered by a dedicated
-  `DrawNoticeCard` with tone-coloured accent rail and optional progress bar /
-  percentage. `driftify:hud` now always carries `notice` alongside `drift` and
-  `speed`; hidden/visible transitions and the F5-menu busy hide still batch into
-  one event per change.
-- `driftify_core.cpp` / `driftify-core.asi` rebuilt (349,184 bytes) with the
-  `update_check` RPC and WinHTTP worker; stop/join on plugin shutdown resets
-  the check for a clean reload.
 
-### Tests
-- Offline logic harness covers all four loading steps, pause/hide while the
-  menu is open, the exact loaded line, deferred update notice ordering, notice
-  text/version/URL/tone, expiry, and logs (`RESULT failures=0`).
-- New `update_check_test.cpp` runs a local mock HTTP server against the built
-  plugin: newer, same, short-tag normalisation, numeric compare, local build
-  ahead, and HTTP 500 error all pass. Live check against GitHub returns
-  `newer=0, latest=0.2.0` (current stable release).
-- UI-layer tests still pass (`RESULT failures=0`), and the notice cards were
-  rendered offline to PNG in loading / loaded / update states for a layout
-  check.
-
----
-
-## 2026-12-30 — Performance: lazy Stats refresh + cached brake/steer block lookup
-
-### Changed
-- **Menu Stats refresh only when the Stats tab is visible:** opening the F5
-  menu on Drift / Handling / Stats / Club / Prices no longer runs the slow
-  handling-field read (previously ~200 ms on every open and every 1.5 s while
-  the menu stayed open). Stats refresh immediately when switching to the Stats
-  tab or when the current car changes, after menu actions that change the car,
-  and on a 5 s safety tick only while the Stats tab is shown.
-- **Plugin caches the brake/steer block per vehicle instance** (keyed by
-  vehicle pointer + ECS entity id) instead of re-walking the handling map for
-  every brake-block field. Batched `get_many` / `set_many` calls (stock
-  capture, profile apply, Stats refresh) now resolve the block once per
-  vehicle instead of once per field.
-
----
-
-## 2026-12-30 — Reverse Only: purchasable Transmission toggle + delay slider
-
-### Added
-- **Reverse Only** one-time unlock + ON/OFF toggle in Handling > Transmission
-  (default price $5,000, editable on the Prices tab as "Reverse Only").
-  Buying the unlock turns it ON. While ON, holding the brake/reverse input
-  forces reverse gear (`_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR(veh, 0, 0)`), so
-  the button only reverses instead of braking while the car is rolling
-  forward; releasing it restores the normal gear range. Works in Stock Auto,
-  Driftify Auto and Manual whenever the custom drivetrain is enabled and not
-  paused by Kerosene. OFF restores the stock brake/reverse behavior.
-- **Reverse delay slider** in Transmission (0.00–1.00 s, step 0.05 s, default
-  0.00 s): how long the reverse input must be held before reverse engages;
-  0.00 s engages on the same frame as the press.
-- **Same-frame Reverse Only fast path:** press/release detection and the gear
-  range switch now run every tick instead of on the 20 Hz shift-update throttle
-  (was up to ~50–100 ms of script-side lag before reverse engaged or released).
-- **Reverse kick (removes the game's forward→reverse gear pause):** the
-  gear-range native only clamps the gear indices; the transmission still
-  blends its effective ratio and keeps selecting the forward ratio until the
-  game decides to reverse. New driftify-core `rev` RPC pins the transmission's
-  forward ratio index to the reverse index and the ratio blend to the reverse
-  ratio every tick while Reverse Only is held, and restores the saved forward
-  index on release. Reverse torque now applies on the press frame instead of
-  after the stock gear-change pause (needs the rebuilt `driftify-core.asi`).
-- Unlock, toggle and delay are saved in `driftify_cfg_v2`
-  (`reverse_only_unlocked`, `reverse_only`, `reverse_delay`).
-
----
-
-## 2026-12-30 — Rolling GitHub unstable build + LB/RB menu tabs no longer fire
+- **Drift scoring reworked:**
+  - Replaced the yes/no gate with **continuous slide quality** (0-1, smoothed
+    over ~80 ms) from slip angle, speed, driver intent (throttle / handbrake /
+    feint with a 0.30 s intent grace) and steering (0.30 s grace), with a mild
+    penalty for rotating out quickly at big angles.
+  - Points = 10 x metres slid x quality x distance multiplier x angle bonus.
+    Distance multiplier steps every 15 m of quality-weighted slide (+0.5 per
+    step, cap x5.0); angle bonus rises from x1.0 at 15 deg to x2.0 at 60 deg.
+    Entry hold is 0.12 s.
+  - **Combo continuity:** a combo banks only after 1.4 s settled instead of
+    0.6 s. Neutral crossings, transitions, short throttle lifts, brief brake
+    taps and spin pauses pause scoring and keep the combo alive; a new slide
+    inside the window continues it.
+  - **Deep angles:** the forward-only gate that capped scoring at 90 deg is
+    gone. Slip up to 155 deg scores (quality tapers above 78 deg into the spin
+    zone); straight reverse stays excluded.
+  - **Hard impacts only:** a combo is cancelled only by 8+ health points lost
+    in one sample, or by contact with an 8+ m/s speed loss (within 0.2 s).
+    Light scrapes no longer wipe a combo; crash lock is 1.2 s.
+  - **Reason logging:** `DRIFT GAP reason=...` (SLIP_LOW, REVERSING,
+    LOW_SPEED, BRAKE_ONLY, NO_INTENT, NO_STEER, SPIN_RATE), `DRIFT RESUME
+    gap=... reason=...`, and `DRIFT CANCEL crash body=/engine=/impact=`.
+- **Analog input for scoring:** throttle, brake and handbrake read as 0-1 via
+  `PAD::GET_CONTROL_NORMAL` (binary `IS_CONTROL_PRESSED` fallback with a stub
+  safety net); steering uses the analog pad axis with keyboard and digital
+  fallbacks. Controller triggers/stick and keyboard both work.
+- **WIP labels updated in the menus:**
+  - Low-Speed Traction / High-Speed Traction: WIP removed (working).
+  - Drivetrain marked **Drivetrain (WIP)** - switching drivetrains does not
+    work at the moment.
+  - Reverse timing marked WIP (Reverse delay / Reverse Only) - not working at
+    the moment.
+  - Take-Off Acceleration marked WIP - not working properly at the moment.
+  - Kerosene drivetrain marked WIP - hand-off not fully tested yet.
+- **Mod Shop manifest labels** updated to match (Traction labels, Take-Off
+  Acceleration (WIP)).
+- **Neutral gear** now displays as `N` in the speedometer and Transmission
+  menu.
+- **Performance / release trim:** lazy Stats refresh, cached brake/steer block
+  lookup; debug tools and perf diagnostics removed from the release build.
 
 ### Fixed
-- **F5 menu LB/RB tab switching in a car pulled out or fired a gun:** the
-  controller preset maps LB/RB to keys also read as the game's next/previous
-  weapon and drive-by attack. Restored the full gameplay block list while the
-  menu is open (melee, weapon wheel/next/previous weapon, cover, jump/sprint/
-  duck, movement, vehicle accelerate/brake/handbrake/horn/move) and added the
-  car/boat/plane attack/aim action names, so LB/RB only switch menu tabs.
 
-### Added
-- **Rolling `unstable` prerelease for GitHub:** `.github/workflows/unstable.yml`
-  runs on every push to `main` (and manual dispatch), builds the plugin,
-  packages the mod with `tools\build_unstable.ps1` as
-  `Driftify-Mod-unstable.zip`, and replaces the `unstable` prerelease asset.
-  The zip carries `BUILD-UNSTABLE.txt` with the source commit and build time.
+- **Reverse Only creeping (~1 mph):** removed the plugin `rev` kick that
+  overwrote the first-forward gear ratio; Reverse Only now uses the game's
+  gear-range native (range 0..0 while held, stock range restored on release).
+- **Reverse Only / gearbox could stick in reverse-only range** after applying
+  tiers in the F5 menu (or a hot reload) while braking: the range is restored
+  on drivetrain forget/attach, a stalled engine is restarted, a tick self-heal
+  restores a stale reverse lock, and **Reset gearbox range** unsticks manually.
+- **Drift score flicker:** the live combo card is keyed on the live combo
+  instead of the current sample, so it no longer flashes to an older bank
+  banner mid-drift.
+- **Held contact no longer locks scoring:** collision cancel is edge-triggered
+  (a new contact only).
+- **Plate-less spawned cars lost saved data:** ASCII-safe fallback key, plate
+  lookup retried, save errors logged.
+- **Drivetrain layout could be reverted by the handling refresh:** the plugin
+  now writes the `+0x60` bias scalar together with the `+0x64` / `+0x68`
+  pair. (Switching still does not change driving behaviour - see WIP above.)
+- **Script skipped over VISE's 262,144-byte source limit:** trimmed and split
+  into the scoring module.
+- **LB/RB menu tabs no longer fire the weapon.**
+
+### Known issues in v0.3.0
+
+- Drivetrain layout switching (RWD / AWD / FWD) is WIP and does not change
+  the car's behaviour yet.
+- Reverse timing (Reverse Only / Reverse delay) is WIP and not working at the
+  moment.
+- Take-Off Acceleration is WIP and not working properly at the moment.
+- Kerosene drivetrain hand-off is not fully tested.
+- The drift score HUD card is functional but hard to read: the trick flash and
+  the multiplier are easy to miss; a readability rework is planned.
+- Mod Shop rows can show "Out of Stock" or a stale price; selecting the item
+  and pressing BUY / Enter / pad A lets Driftify intercept the purchase at the
+  F5 price.
 
 ---
 

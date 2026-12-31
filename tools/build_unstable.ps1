@@ -57,6 +57,14 @@ function Copy-Into([string]$from, [string]$toRel) {
 # Runtime package payload (same layout the installer expects).
 Copy-Into (Join-Path $pkgSrc 'vise.mod.json') 'files\packages\driftify\vise.mod.json'
 Copy-Into (Join-Path $pkgSrc 'scripts\driftify.luau') 'files\packages\driftify\scripts\driftify.luau'
+# Package-local Luau modules (scripts\lib, loaded with require("@/<name>")).
+$libSrc = Join-Path $pkgSrc 'scripts\lib'
+if (Test-Path $libSrc) {
+    Get-ChildItem -Path $libSrc -Recurse -File -Filter '*.luau' | ForEach-Object {
+        $rel = $_.FullName.Substring($libSrc.Length).TrimStart('\')
+        Copy-Into $_.FullName (Join-Path 'files\packages\driftify\scripts\lib' $rel)
+    }
+}
 Copy-Into (Join-Path $pkgSrc 'modshop\driftify.modshop.json') 'files\packages\driftify\modshop\driftify.modshop.json'
 Copy-Into $asi 'files\packages\driftify\plugins\driftify-core.asi'
 
