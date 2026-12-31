@@ -9,9 +9,28 @@ Older history up to and including v0.3 is kept below and in
 
 ---
 
-## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias
+## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias + Tyre Heat
 
 ### Added
+
+- **Tyre heat model (Options > Tyre heat model, OFF by default - enable to use).**
+  New `drift/heat.luau`: four wheel temps (FL/FR/RL/RR, deg C) start cold
+  (45 C); rear heat comes from wheelspin, handbrake and sliding, front heat
+  from lateral load and braking, airflow (speed) cools them. Grip factor per
+  axle: 0.90 at ambient rising to 1.0 at 70 C, 1.0 between 70-100 C, fading to
+  0.84 (greasy) by 135 C. `Heat.apply` scales the car's profile tyre targets
+  (`fTyreFrictionFront/Rear` + the six grip-cap fields) on top of tiers and
+  sliders, writes only differing fields when a factor moves by >= 0.004, and
+  restores the unheated base on leaving the car (`Heat.leave`, needed for
+  sticky handling). The toggle is saved separately (`driftify_heat_v1`).
+  `driftify_scoring` now records throttle/brake/handbrake/steer on every
+  sample (also below driving speed) for the heat model.
+- **TYRES HUD card** (plugin overlay, bottom-right above the speedometer):
+  state label (COLD / WARMING / OPTIMAL / HOT / GREASY), four wheel columns
+  with integer deg C, temperature colour (blue cold, green optimal, amber hot,
+  red greasy) and 20-140 C bars. `HUD.sync` moved into `drift/hud.luau` and now
+  emits the `tyres` card in the `driftify:hud` view-model; the overlay parses
+  `wheels[4]` and adds a fifth HUD pane (`CardStyle::Tyres`).
 
 - **Steering Lock upgrade (Handling tab + Mod Shop, F5/F6 slider).**
   `fSteeringLock` (drive block `0xEDF48412 + 0x08`, plugin field, clamp 0-2 rad)
@@ -42,9 +61,11 @@ Older history up to and including v0.3 is kept below and in
   and Brake Bias I-III added since v0.4.0).
 - New Luau modules `drift\fields.luau` (field lists), `drift\drive.luau`
   (Drivetrain helpers), `drift\steer.luau` (Steering Lock helper),
-  `drift\susp.luau` (Drift Suspension + Brake Bias + stock backfill) and
-  `drift\summary.luau` (APPLY log summary) to keep the entry script under
-  VISE's 262,144-byte source limit (entry now 261,938 B).
+  `drift\susp.luau` (Drift Suspension + Brake Bias + stock backfill),
+  `drift\heat.luau` (tyre heat model + toggle row), `drift\hud.luau` (HUD
+  payload emit moved here) and `drift\summary.luau` (APPLY log summary) to
+  keep the entry script under VISE's 262,144-byte source limit (entry now
+  260,467 B, 1,677 B headroom).
 
 ### Fixed
 
@@ -61,11 +82,12 @@ Older history up to and including v0.3 is kept below and in
 
 ### Changed
 
-- `driftify-core` plugin version 0.3.2 (`drive_layout` RPC; `fSteeringLock` at
-  drive-block +0x08, `fBrakeBias` at +0xB8, and `fSuspensionCompDamp` /
-  `fSuspensionReboundDamp` / `fSuspensionRaise` / `fAntiRollBarForce` in the
-  suspension block class `0xBDAF2DC0`; `gear` re-asserts an active drivetrain
-  layout).
+- `driftify-core` plugin version 0.3.3 (0.3.2 fields: `drive_layout` RPC;
+  `fSteeringLock` at drive-block +0x08, `fBrakeBias` at +0xB8, and
+  `fSuspensionCompDamp` / `fSuspensionReboundDamp` / `fSuspensionRaise` /
+  `fAntiRollBarForce` in the suspension block class `0xBDAF2DC0`; `gear`
+  re-asserts an active drivetrain layout. 0.3.3 adds the TYRES HUD card pane
+  and `wheels` parsing in `driftify_overlay.hpp`).
 
 ---
 

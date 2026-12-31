@@ -365,11 +365,14 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): { bank: b
     if hard_hit then
         SC.crash_cancel(hit_detail, clock)
     end
+    -- Inputs are refreshed every sample (also below driving speed) so the
+    -- tyre heat model sees throttle/brake/handbrake/steer in pit lane too.
+    local inp = input_frame()
+    S.throttle, S.brake, S.handbrake, S.steer = inp.thr, inp.brk, inp.hbk, inp.steer
     local feint = clock < S.feint_until
     if not hard_hit and have_v and clock >= S.crash_until and hspd >= cfg.min_speed then
         -- Steering direction is sampled at speed so a quick opposite-lock
         -- flick (Scandinavian feint) is recognised before the slide starts.
-        local inp = input_frame()
         local sdir = inp.sdir
         if sdir ~= 0 then
             if S.steer_dir ~= 0 and sdir ~= S.steer_dir

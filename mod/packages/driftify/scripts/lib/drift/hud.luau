@@ -111,4 +111,99 @@ function H.apply_live(hud: any, cfg: any, sc: any, run: any, clock: number, thr_
     return true
 end
 
+-- Emits the "driftify:hud" view-model (drift meter, speedometer, notice,
+-- trick popup, tyre temps) when the visible state changed. busy = menu open
+-- (hides every card). Returns true when a visible payload was emitted.
+function H.sync(hud: any, cfg: any, busy: boolean): boolean
+    local drift_vis = (not busy) and hud.drift_visible and cfg.drift_meter
+    local speed_vis = (not busy) and hud.speed_shown and cfg.speedo
+    local notice_vis = (not busy) and hud.notice_visible
+    local trick_vis = (not busy) and hud.trick_visible and hud.trick_value ~= ""
+    local tyres_vis = (not busy) and hud.tyres_visible == true
+    local ev = (vise :: any).events
+    if type(ev) ~= "table" or type(ev.emit) ~= "function" then
+        return false
+    end
+    if not drift_vis and not speed_vis and not notice_vis and not trick_vis and not tyres_vis then
+        if hud.sync_hidden then
+            return false
+        end
+        hud.sync_hidden = true
+        hud.sync_busy = busy
+        hud.dirty = false
+        pcall(ev.emit, "driftify:hud", {
+            drift = { visible = false },
+            speed = { visible = false },
+            notice = { visible = false },
+            trick = { visible = false },
+            tyres = { visible = false },
+        })
+        return false
+    end
+    if not hud.dirty and hud.sync_busy == busy and not hud.sync_hidden then
+        return false
+    end
+    hud.dirty = false
+    hud.sync_hidden = false
+    hud.sync_busy = busy
+    local payload: any = {}
+    if drift_vis then
+        payload.drift = {
+            visible = true,
+            title = hud.drift_title,
+            value = hud.drift_value,
+            lines = { hud.drift_l1, hud.drift_l2, hud.drift_l3 },
+            full = hud.drift_full,
+            slip = hud.drift_slip,
+            target = hud.drift_target,
+            state = hud.drift_state,
+            rising = hud.drift_rising,
+            ssl = hud.drift_ssl,
+            yaw = hud.drift_yaw,
+            assist = hud.drift_assist,
+        }
+    else
+        payload.drift = { visible = false }
+    end
+    if trick_vis then
+        payload.trick = { visible = true, title = "TRICK", value = hud.trick_value }
+    else
+        payload.trick = { visible = false }
+    end
+    if speed_vis then
+        payload.speed = {
+            visible = true,
+            title = "SPEED",
+            value = hud.speed_val,
+            lines = { hud.speed_l1, hud.speed_l2 },
+        }
+    else
+        payload.speed = { visible = false }
+    end
+    if notice_vis then
+        payload.notice = {
+            visible = true,
+            title = hud.notice_title,
+            value = hud.notice_value,
+            lines = { hud.notice_l1, hud.notice_l2 },
+            tone = hud.notice_tone,
+            progress = hud.notice_progress,
+        }
+    else
+        payload.notice = { visible = false }
+    end
+    if tyres_vis then
+        payload.tyres = {
+            visible = true,
+            title = "TYRES",
+            value = hud.tyres_state or "",
+            wheels = { hud.tyre_fl or 0.0, hud.tyre_fr or 0.0, hud.tyre_rl or 0.0, hud.tyre_rr or 0.0 },
+        }
+    else
+        payload.tyres = { visible = false }
+    end
+    pcall(ev.emit, "driftify:hud", payload)
+    return true
+end
+
 return H

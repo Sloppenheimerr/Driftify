@@ -449,6 +449,7 @@ enum class CardStyle {
     Speed,
     Notice,
     Trick,
+    Tyres,
 };
 
 struct UiHudCard {
@@ -472,6 +473,8 @@ struct UiHudCard {
     int state = 0;
     int rising = 0;
     std::wstring assist;
+    // Tyre temperatures card (CardStyle::Tyres): FL, FR, RL, RR in deg C.
+    float wheels[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
 
 struct UiHudModel {
@@ -479,6 +482,7 @@ struct UiHudModel {
     UiHudCard speed;
     UiHudCard notice;
     UiHudCard trick;
+    UiHudCard tyres;
 };
 
 inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
@@ -508,6 +512,13 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
         card.state = static_cast<int>(jnum(obj, "state", 0.0));
         card.rising = jbool(obj, "rising", false) ? 1 : 0;
         card.assist = jstr(obj, "assist");
+        if (const JVal* wh = obj.find("wheels")) {
+            if (wh->type == JVal::Arr) {
+                for (std::size_t i = 0; i < 4u && i < wh->arr.size(); ++i)
+                    if (wh->arr[i].type == JVal::Num)
+                        card.wheels[i] = static_cast<float>(wh->arr[i].n);
+            }
+        }
     };
     if (const JVal* d = root.find("drift"))
         parse_card(*d, m.drift);
@@ -517,6 +528,8 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
         parse_card(*n, m.notice);
     if (const JVal* t = root.find("trick"))
         parse_card(*t, m.trick);
+    if (const JVal* ty = root.find("tyres"))
+        parse_card(*ty, m.tyres);
     out = std::move(m);
     return true;
 }
@@ -862,6 +875,10 @@ private:
 
     void DrawCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a, CardStyle style)
     {
+        if (style == CardStyle::Tyres) {
+            DrawTyresCard(rt, c, W, H, s, a);
+            return;
+        }
         if (style == CardStyle::Notice) {
             DrawNoticeCard(rt, c, W, H, s, a);
             return;
@@ -1010,6 +1027,62 @@ private:
             Fill(rt, pad, 177.0f * s, inner_w, 1.0f * s, Col(0xFFFFFF, 0.08f, a));
             Text(rt, c.assist, pad, 182.0f * s, inner_w, 16.0f * s, 11.5f * s, 700,
                  DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x5AA7FF, 0.95f, a));
+        }
+    }
+
+    // Tyre temperatures card (300 x 92 design units, stacked above the
+    // speedometer): title + overall state label and four wheel columns with
+    // integer deg C, a colour by temperature (blue cold, green optimal, amber
+    // hot, red greasy) and a 20..140 C bar.
+    void DrawTyresCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a)
+    {
+        (void)H;
+        const float r = 8.0f * s;
+        Round(rt, 0, 0, W, H, r, Col(0x0A0C10, 0.84f, a));
+        RoundStroke(rt, 0.5f, 0.5f, W - 1.0f, H - 1.0f, r, 1.0f * s, Col(0xFFFFFF, 0.13f, a));
+        const float pad = 16.0f * s;
+        const float inner_w = W - pad * 2.0f;
+        Text(rt, c.title.empty() ? std::wstring(L"TYRES") : c.title, pad, 8.0f * s, inner_w * 0.5f,
+             14.0f * s, 10.5f * s, 700, DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x8E96A0, 0.98f, a));
+        uint32_t st_rgb = 0x5AA7FF;
+        if (c.value == L"OPTIMAL")
+            st_rgb = 0x46D39A;
+        else if (c.value == L"WARMING")
+            st_rgb = 0x6FB7FF;
+        else if (c.value == L"HOT")
+            st_rgb = 0xF2B84B;
+        else if (c.value == L"GREASY")
+            st_rgb = 0xF26D6D;
+        if (!c.value.empty())
+            Text(rt, c.value, pad, 8.0f * s, inner_w, 14.0f * s, 10.5f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_TRAILING, Col(st_rgb, 0.98f, a));
+        static const wchar_t* const kNames[4] = {L"FL", L"FR", L"RL", L"RR"};
+        const float col_w = inner_w / 4.0f;
+        const float bar_y = 66.0f * s;
+        const float bar_h = 5.0f * s;
+        for (int i = 0; i < 4; ++i) {
+            const float t = c.wheels[i];
+            uint32_t rgb = 0x46D39A;
+            if (t < 68.0f)
+                rgb = 0x5AA7FF;
+            else if (t > 112.0f)
+                rgb = 0xF26D6D;
+            else if (t > 100.0f)
+                rgb = 0xF2B84B;
+            const float x = pad + col_w * static_cast<float>(i);
+            Text(rt, kNames[i], x, 27.0f * s, col_w - 6.0f * s, 12.0f * s, 9.5f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x8E96A0, 0.98f, a));
+            wchar_t tb[16]{};
+            std::swprintf(tb, 16, L"%.0f\u00B0", static_cast<double>(t));
+            Text(rt, tb, x, 39.0f * s, col_w - 6.0f * s, 22.0f * s, 15.0f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(rgb, 1.0f, a));
+            const float bw = col_w - 8.0f * s;
+            Round(rt, x, bar_y, bw, bar_h, bar_h * 0.5f, Col(0xFFFFFF, 0.10f, a));
+            const float p = std::clamp((t - 20.0f) / 120.0f, 0.0f, 1.0f);
+            if (p > 0.0f) {
+                const float fw = std::min(bw, std::max(bar_h, bw * p));
+                Round(rt, x, bar_y, fw, bar_h, bar_h * 0.5f, Col(rgb, 0.92f, a));
+            }
         }
     }
 
@@ -2009,6 +2082,11 @@ private:
         s += utf8_from_wide(c.tone);
         s.push_back('|');
         s += utf8_from_wide(c.assist);
+        char wh[96]{};
+        std::snprintf(wh, sizeof(wh), "|%.0f|%.0f|%.0f|%.0f", static_cast<double>(c.wheels[0]),
+                      static_cast<double>(c.wheels[1]), static_cast<double>(c.wheels[2]),
+                      static_cast<double>(c.wheels[3]));
+        s += wh;
         return s;
     }
 
@@ -2137,6 +2215,8 @@ private:
             return "notice";
         case CardStyle::Trick:
             return "trick";
+        case CardStyle::Tyres:
+            return "tyres";
         case CardStyle::Drift:
         default:
             return "drift";
@@ -2149,7 +2229,7 @@ private:
         if (!renderer_.Init())
             return;
         UiHudModel incoming;
-        Pane drift, speed, notice, trick;
+        Pane drift, speed, notice, trick, tyres;
         drift.id = 0;
         drift.style = CardStyle::Drift;
         speed.id = 1;
@@ -2158,7 +2238,9 @@ private:
         notice.style = CardStyle::Notice;
         trick.id = 3;
         trick.style = CardStyle::Trick;
-        Pane* const all_panes[4] = {&drift, &speed, &notice, &trick};
+        tyres.id = 4;
+        tyres.style = CardStyle::Tyres;
+        Pane* const all_panes[5] = {&drift, &speed, &notice, &trick, &tyres};
         bool have_last_active = false;
         bool last_active = false;
         uint64_t active_since = 0; // when the game last (re)gained the foreground
@@ -2173,8 +2255,8 @@ private:
                 if (has_incoming_) {
                     incoming = std::move(incoming_);
                     has_incoming_ = false;
-                    const UiHudCard* cards[4] = {&incoming.drift, &incoming.speed, &incoming.notice, &incoming.trick};
-                    for (int i = 0; i < 4; ++i) {
+                    const UiHudCard* cards[5] = {&incoming.drift, &incoming.speed, &incoming.notice, &incoming.trick, &incoming.tyres};
+                    for (int i = 0; i < 5; ++i) {
                         const std::string sig = CardSig(*cards[i]);
                         if (sig != all_panes[i]->sig) {
                             all_panes[i]->sig = sig;
@@ -2208,8 +2290,9 @@ private:
             const bool speed_vis = settled && speed.model.visible;
             const bool notice_vis = settled && notice.model.visible;
             const bool trick_vis = settled && trick.model.visible;
+            const bool tyres_vis = settled && tyres.model.visible;
 
-            if (!drift_vis && !speed_vis && !notice_vis && !trick_vis) {
+            if (!drift_vis && !speed_vis && !notice_vis && !trick_vis && !tyres_vis) {
                 for (Pane* p : all_panes)
                     if (p->shown)
                         ShowWindow(p->hwnd, SW_HIDE), p->shown = false;
@@ -2267,6 +2350,15 @@ private:
             const POINT speed_pos{static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(speed_w)),
                                   static_cast<LONG>(gw.origin.y + gw.size.cy - std::lround(margin) - static_cast<LONG>(speed_h))};
             render_pane(speed, speed.model, speed_w, speed_h, speed_pos);
+
+            // Tyre temperatures: stacked just above the speedometer (bottom-right).
+            const UINT tyres_w = static_cast<UINT>(std::lround(300.0f * s));
+            const UINT tyres_h = static_cast<UINT>(std::lround(92.0f * s));
+            const POINT tyres_pos{
+                static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(tyres_w)),
+                static_cast<LONG>(gw.origin.y + gw.size.cy - std::lround(margin) - static_cast<LONG>(speed_h) -
+                                  std::lround(8.0f * s) - static_cast<LONG>(tyres_h))};
+            render_pane(tyres, tyres.model, tyres_w, tyres_h, tyres_pos);
 
             // Startup / update notice: top-centre, same top margin as the drift card.
             const UINT notice_w = static_cast<UINT>(std::lround(540.0f * s));

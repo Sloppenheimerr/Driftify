@@ -18,7 +18,7 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\susp.luau` (Drift Suspension + Brake Bias helper, stock backfill), `scripts\lib\drift\summary.luau` (APPLY log summary), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\susp.luau` (Drift Suspension + Brake Bias helper, stock backfill), `scripts\lib\drift\heat.luau` (tyre heat model: cold/optimal/greasy temps + HUD data), `scripts\lib\drift\summary.luau` (APPLY log summary), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
 | `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
 | `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
@@ -83,6 +83,7 @@ packages\driftify\
   scripts\lib\drift\drive.luau
   scripts\lib\drift\steer.luau
   scripts\lib\drift\susp.luau
+  scripts\lib\drift\heat.luau
   scripts\lib\drift\summary.luau
   scripts\lib\drift\teleport.luau
 ```
@@ -105,9 +106,10 @@ open Driftify.
   view-model on the `driftify:ui` host event and the plugin draws a compact
   click-through side panel (left edge, modern GTA IV style) in its own layered
   window owned by the game window â€” no Present hook and no `ui_kit` page
-  rendering. The **drift combo meter, speedometer and startup/update notice
-  cards are Direct2D too** (drawn by the same renderer from the `driftify:hud`
-  view-model), and the script no longer requires `ui_kit` at all.
+  rendering. The **drift combo meter, speedometer, tyre temperature card and
+  startup/update notice cards are Direct2D too** (drawn by the same renderer
+  from the `driftify:hud` view-model), and the script no longer requires
+  `ui_kit` at all.
 - **Startup loading report:** the first tick shows a click-through top-centre
   card with a progress bar: saved settings â†’ Driftify Core connection â†’ Mod Shop
   labels â†’ Mod Shop page. It then turns green and shows **"Driftify Loaded"**
@@ -159,6 +161,17 @@ open Driftify.
   (all optional in Options): progressive throttle, slope trim, engine-brake
   softening, stepped nose guard with hysteresis, downhill handbrake softening
   (HB SOFT), and slope-aware Smart gear control in the Driftify Auto gearbox.
+- **Tyre heat model (Options > Tyre heat model, OFF by default - enable to use):**
+  `scripts\lib\drift\heat.luau` tracks four wheel temperatures (FL/FR/RL/RR,
+  deg C): rear heat from wheelspin, handbrake and sliding; front heat from
+  lateral load and braking; airflow cools them. Starting cold (45 C), tyres
+  lose up to 10% grip below 70 C, are optimal between 70-100 C, and fade to
+  84% (greasy) by 135 C. The front/rear axle grip factors scale the car's
+  profile tyre targets (`fTyreFrictionFront/Rear` + the six grip-cap fields)
+  on top of tiers and sliders, and the unheated base is restored on leaving
+  the car. A compact bottom-right **TYRES** HUD card above the speedometer
+  shows state (COLD / WARMING / OPTIMAL / HOT / GREASY), integer temps and
+  colour bars. The toggle is saved separately (`driftify_heat_v1`).
 - **Drift scoring & Club:** every 20 Hz sample produces a smoothed **slide
   quality** (0-1) from slip angle, speed, driver intent (throttle / handbrake /
   feint, 0.30 s intent grace) and steering (0.30 s grace), with a small penalty

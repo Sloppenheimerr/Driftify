@@ -54,7 +54,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.2";
+constexpr const char* kPluginVersion = "0.3.3";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =

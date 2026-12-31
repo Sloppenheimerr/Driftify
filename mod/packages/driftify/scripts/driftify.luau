@@ -1543,6 +1543,7 @@ SC.attach(RUN)
 local Gearbox = require("@/drift/gearbox")
 local Throttle = require("@/drift/throttle")
 local Hud = require("@/drift/hud")
+local Heat: any = require("@/drift/heat")
 local DriftUI = require("@/drift/ui")
 local Sliders = require("@/drift/sliders")
 local Teleport = require("@/drift/teleport")
@@ -2814,6 +2815,14 @@ local AUX_CTX = { get_many = CFG.get_handling_many, set_many = CFG.set_handling_
 CFG.apply_aux = function(veh: any, aux: any): boolean
     return Susp.apply(AUX_CTX, veh, aux)
 end
+-- Tyre heat model (drift/heat.luau): scales the profile's tyre targets by the
+-- front/rear temperature grip factors; with the model off it restores them.
+CFG.apply_heat = function(veh: any, base: any): boolean
+    return Heat.apply(AUX_CTX, veh, base)
+end
+CFG.heat_leave = function(veh: any)
+    Heat.leave(AUX_CTX, veh, HUD)
+end
 
 -- Item hash currently installed in a mod slot on this vehicle (0 = none), or
 -- nil when the native could not be called.
@@ -3930,6 +3939,10 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     if type(p.aux) == "table" then
         CFG.apply_aux(veh, p.aux)
     end
+    -- Tyre heat model: apply the current cold/optimal/greasy grip factors.
+    if type(p.grip_values) == "table" then
+        CFG.apply_heat(veh, p.grip_values)
+    end
     return okn, total, mism
 end
 
@@ -4055,6 +4068,7 @@ local function leave_vehicle(reason: string)
     SHOP_WALLET_LAST = -1
     SHOP_WALLET_DROP_UNTIL = 0.0
     SHOP_PENDING_STABLE = 0
+    CFG.heat_leave(LAST_VEH)
     if not CFG.sticky then
         revert_active(reason)
     end
@@ -4752,6 +4766,7 @@ local function make_options_menu(): any
         speedo_row,
         drift_meter_row,
         hud_full_row,
+        Heat.toggle_row(UI, HUD),
         drive_row,
         kero_row,
         UI.toggle("Auto-apply on entry", CFG.auto_apply, function(on: boolean)
@@ -5908,83 +5923,9 @@ local PERF = { time = 0.0, frames = 0, maxdt = 0.0, ema = 0.0333, hud = 0 }
 
 HUD.sync = function()
     local busy = if type(UI.busy) == "function" then UI.busy() else false
-    local drift_vis = (not busy) and HUD.drift_visible and CFG.drift_meter
-    local speed_vis = (not busy) and HUD.speed_shown and CFG.speedo
-    local notice_vis = (not busy) and HUD.notice_visible
-    local trick_vis = (not busy) and HUD.trick_visible and HUD.trick_value ~= ""
-    local ev = (vise :: any).events
-    if type(ev) ~= "table" or type(ev.emit) ~= "function" then
-        return
+    if Hud.sync(HUD, CFG, busy) then
+        PERF.hud += 1
     end
-    if not drift_vis and not speed_vis and not notice_vis and not trick_vis then
-        if HUD.sync_hidden then
-            return
-        end
-        HUD.sync_hidden = true
-        HUD.sync_busy = busy
-        HUD.dirty = false
-        pcall(ev.emit, "driftify:hud", {
-            drift = { visible = false },
-            speed = { visible = false },
-            notice = { visible = false },
-            trick = { visible = false },
-        })
-        return
-    end
-    if not HUD.dirty and HUD.sync_busy == busy and not HUD.sync_hidden then
-        return
-    end
-    HUD.dirty = false
-    HUD.sync_hidden = false
-    HUD.sync_busy = busy
-    local payload: any = {}
-    if drift_vis then
-        payload.drift = {
-            visible = true,
-            title = HUD.drift_title,
-            value = HUD.drift_value,
-            lines = { HUD.drift_l1, HUD.drift_l2, HUD.drift_l3 },
-            full = HUD.drift_full,
-            slip = HUD.drift_slip,
-            target = HUD.drift_target,
-            state = HUD.drift_state,
-            rising = HUD.drift_rising,
-            ssl = HUD.drift_ssl,
-            yaw = HUD.drift_yaw,
-            assist = HUD.drift_assist,
-        }
-    else
-        payload.drift = { visible = false }
-    end
-    if trick_vis then
-        payload.trick = { visible = true, title = "TRICK", value = HUD.trick_value }
-    else
-        payload.trick = { visible = false }
-    end
-    if speed_vis then
-        payload.speed = {
-            visible = true,
-            title = "SPEED",
-            value = HUD.speed_val,
-            lines = { HUD.speed_l1, HUD.speed_l2 },
-        }
-    else
-        payload.speed = { visible = false }
-    end
-    if notice_vis then
-        payload.notice = {
-            visible = true,
-            title = HUD.notice_title,
-            value = HUD.notice_value,
-            lines = { HUD.notice_l1, HUD.notice_l2 },
-            tone = HUD.notice_tone,
-            progress = HUD.notice_progress,
-        }
-    else
-        payload.notice = { visible = false }
-    end
-    PERF.hud += 1
-    pcall(ev.emit, "driftify:hud", payload)
 end
 
 -- Startup loading report + update notification
@@ -6734,6 +6675,12 @@ vise.on_tick(function(dt: number)
             RUN.sample = 0.0
             if SC.sample(veh, vk, clock, step).bank then
                 bank_combo()
+            end
+            -- Tyre heat model at 20 Hz: update temps + HUD; rewrite tyre fields
+            -- only when a grip factor moved (or after a toggle/entry reset).
+            if Heat.step(step, RUN, HUD, vk) then
+                local prof = profile_from_tiers(CFG.cur_mkey, CUR_MH, CUR_TIERS)
+                CFG.apply_heat(veh, prof.grip_values)
             end
         end
     else
