@@ -91,11 +91,11 @@ U.list = {
     },
     {
         id = "final_drive",
-        label = "Take-Off Acceleration (WIP)",
-        short = "Take-Off (WIP)",
+        label = "Take-Off Acceleration",
+        short = "Take-Off",
         tab = "handling",
         base = 2000,
-        desc = "Not working properly (WIP). Shorter gears x1.15/1.30/1.50 + matching max flat speed (same top speed, harder pull).",
+        desc = "Shorter gears x1.15/1.30/1.50 + matching max flat speed (same top speed, harder pull).",
         stages = {
             { final_drive_mult = 1.15, max_vel_mult = 1.15 },
             { final_drive_mult = 1.30, max_vel_mult = 1.30 },
@@ -209,7 +209,7 @@ U.defs = {
     { id = "high_traction", label = "High-Speed Traction", min = 0.0, max = 2000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "grip_mult", desc = "Tyre friction + grip cap multiplier x stock (slider top = max)." },
     { id = "front_tyre_grip", label = "Front Grip", min = 0.0, max = 2000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "front_grip_mult", desc = "Front tyre friction + grip caps multiplier x stock (slider top = max)." },
     { id = "rear_grip", label = "Rear Grip", min = -3, max = 3, step = 1, default = 0, fmt = "%+d", key = "rear_grip_mult", desc = "Rear grip bias: -3 looser rear (x0.50), 0 stock, +3 more grip (x1.75)." },
-    { id = "final_drive", label = "Take-Off Acceleration (WIP)", min = 0.10, max = 50.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "final_drive_mult", desc = "Not working properly (WIP). Shorter gears; max flat speed matches." },
+    { id = "final_drive", label = "Take-Off Acceleration", min = 0.10, max = 50.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "final_drive_mult", desc = "Shorter gears; max flat speed matches." },
     { id = "top_speed", label = "Top Speed", min = 0, max = 100, step = 1, default = 0, fmt = "+%.0f%%", key = "top_speed_pct", desc = "Top speed gain (max +100%); max flat speed x(1 + 0.012 x %)." },
     { id = "steering_lock", label = "Steering Lock", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "steer_mult", desc = "Steering lock multiplier x stock (countersteer authority; slider top = max). Stacks on the Drift Setup raise." },
     { id = "brake_force", label = "Brake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_mult", desc = "Brake force multiplier x stock (slider top = max)." },

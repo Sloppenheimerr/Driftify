@@ -219,10 +219,9 @@ open Driftify.
   Trick bonuses toggle. Changes apply on the next sample and are saved in
   `driftify_scoring_v1`.
 - Handling upgrades (per specific car, 3 tiers each, unconditional unless noted):
-  **Engine Power** (x1.4/1.9/2.5), **Take-Off Acceleration (WIP)** (final drive
+  **Engine Power** (x1.4/1.9/2.5), **Take-Off Acceleration** (final drive
   x1.15/1.30/1.50 **and** `fInitialDriveMaxFlatVel` by the same multiplier - same
-  top speed, more wheel torque; leaves the gearbox on Stock Auto; marked WIP -
-  not working properly at the moment), **Top Speed** (+8/16/25% plus max flat
+  top speed, more wheel torque; leaves the gearbox on Stock Auto), **Top Speed** (+8/16/25% plus max flat
   vel x1.096/1.192/1.30), **Steering Lock** (`fSteeringLock` x1.10/1.20/1.30;
   multiplies the game's current steering base, so it stacks on the steering-lock
   raise from the game's Drift Setup item), **Drift Suspension** (damping
@@ -253,12 +252,13 @@ open Driftify.
   Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads (custom
   drivetrain modes tested working). **Reverse Only** is a one-time purchasable
   unlock (default $5,000, editable on the Prices tab) that reveals an ON/OFF
-  toggle and a **Reverse delay** slider (0.00-1.00 s, default 0.00) â€” marked
-  **WIP**: reverse timing is not working at the moment. ON pins the game's own
-  gear range to reverse (index 0) while the brake/reverse input is held and
-  restores the stock range on release; a stale reverse-only lock is restored by
-  a tick self-heal and the **Reset gearbox range** row (also restarts a stalled
-  engine).
+  toggle and a **Reverse delay** slider (0.00-5.00 s, default 0.00)â€” marked
+  ON pins the game's own
+  gear range to reverse (index 0) while the brake/reverse input is held (digital
+  press or analog pull > 0.12) and restores the stock range on release; while
+  held the clamp is re-asserted every 0.5 s, a stale reverse-only lock is
+  restored by a tick self-heal, and **Reset gearbox range** restarts a stalled
+  engine.
 - Drivetrain submenu (Handling tab): one-time unlock (default $5,000, editable
   on the Prices tab) then a per-car **RWD / AWD / FWD** cycle. The swap writes
   `fDriveBiasFront` (traction/stability split) **and** the per-wheel drive
@@ -267,11 +267,10 @@ open Driftify.
   It takes effect immediately while you stay in the car; stock values are
   restored on reset/revert. While active, cars of the same model nearby share
   the model's drive weights, so they drive the same way.
-- **WIP labels in the menus (v0.4.0):** **Reverse delay / Reverse Only (WIP)**
-  â€” reverse timing not working at the moment; **Take-Off Acceleration (WIP)**
-  â€” not working properly at the moment; **Kerosene drivetrain (WIP)** â€”
-  hand-off not fully tested yet. Low-Speed Traction, High-Speed Traction and
-  Drivetrain Swap are no longer WIP (working).
+- **WIP labels:** removed from Reverse Only / Reverse delay, Take-Off
+  Acceleration and Kerosene drivetrain in this build after the fixes below
+  (pending in-game verification). Low-Speed Traction, High-Speed Traction and
+  Drivetrain Swap were already out of WIP (working).
 - Low-level handling access goes through `CORE` / `core_call` in the script:
   it emits `driftify:rpc` on VISE's host event bus, and the plugin emits
   `driftify:rpc_res` synchronously on the script tick thread.
@@ -300,8 +299,10 @@ open Driftify.
   - `kero` â†’ `{p, e}` Kerosene (ViceHook plugin) drivetrain state: `p=1` when
     `<data>\plugins\Kerosene\drivetrain.ini` exists (found walking up from the
     plugin's own folder, or the `DRIFTIFY_KERO_INI` override path) and `e=1`
-    when it says `enabled=1`. Driftify polls it at 1 Hz and pauses its custom
-    drivetrain while Kerosene's Drivetrain & Sound is active.
+    when it says `enabled=1`. Driftify polls it at 4 Hz, pauses its custom
+    drivetrain while Kerosene's Drivetrain & Sound is active, suspends its
+    final-drive watcher while paused (re-armed on resume), and keeps the last
+    known state across transient RPC failures.
   - `ping` â†’ plugin version.
 - The plugin verifies the game image prologues/RVAs for build 1.0.2.1 at bind
   and calls the game's own resolver/map functions only inside SEH guards.
@@ -319,7 +320,11 @@ open Driftify.
   handling data (`C10+0x18`), so the upgrade never carries to another car.
 - **Top Speed:** `MODIFY_VEHICLE_TOP_SPEED` sets `C01+0x460` (pct). The
   physics update sets the max-speed factor `C10+0x8C = 1 + pct/100` and divides
-  the final drive `C10+0x88` by it. The script writes the final drive as
+  the final drive `C10+0x88` by it. The script writes the transmission final
+  drive as `(stock x Take-Off) / (1 + pct/100)` (computed from the requested
+  top-speed pct, so Top Speed changes/resets never use a stale divisor) and the
+  plugin final-drive watcher (fed by the 4 Hz `gear` RPC, including Stock Auto
+  with the speedometer hidden) keeps
   `(stock Ã— Take-Off) Ã· live max-speed factor` and a tick watcher keeps
   `stored final drive Ã— max-speed factor == stock Ã— Take-Off`.
 
@@ -426,12 +431,14 @@ release (`v0.4` for version 0.4.0).
   drive data shared by cars of the same model, so while a swap is active other
   cars of that model nearby drive the same way; the stock weights/flags are
   restored when you reset/revert the car or switch to another vehicle.
-- **Reverse timing (WIP):** Reverse Only / Reverse delay is not working at the
-  moment; marked WIP in the menu. A stale reverse-only gearbox lock can be
-  cleared from F5 > Transmission > **Reset gearbox range**.
-- **Take-Off Acceleration (WIP):** marked WIP in the menu â€” not working
-  properly at the moment.
-- **Kerosene drivetrain hand-off (WIP):** not fully tested yet.
+- **WIP fixes pending in-game verification:** Reverse Only timing (analog
+  reverse detection + 0.5 s clamp re-assert), Take-Off Acceleration / Top
+  Speed final drive (deterministic divisor + Stock Auto watcher poll) and
+  the Kerosene hand-off (4 Hz poll, transient-failure hold, final-drive watch
+  suspend/resume) are fixed in code and offline-verified only so far.
+- **New features pending in-game verification:** Steering Lock, Drift
+  Suspension, Brake Bias, Tyre heat model + TYRES HUD card, Clutch Kick and
+  Shift Lock.
 
 ---
 

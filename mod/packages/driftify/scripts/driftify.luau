@@ -1121,7 +1121,7 @@ table.insert(PRICE_ENTRIES, { id = "drivetrain_swap", label = "Drivetrain Swap",
 -- One-time unlock price for the Transmission > Reverse Only toggle (editable
 -- in Prices like the upgrades; default $5,000).
 PRICE_DEFAULTS.reverse_only = 5000
-table.insert(PRICE_ENTRIES, { id = "reverse_only", label = "Reverse Only (WIP)", list_name = "drift" })
+table.insert(PRICE_ENTRIES, { id = "reverse_only", label = "Reverse Only", list_name = "drift" })
 
 -- State
 
@@ -2948,6 +2948,10 @@ DRIVE.reverse_held = function(): boolean
         if ok and v == true then
             return true
         end
+        local oka, a = pcall(vise.native.call, "PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, h) -- analog pull
+        if oka and type(a) == "number" and a == a and a > 0.12 then
+            return true
+        end
     end
     return false
 end
@@ -2983,12 +2987,10 @@ end
 DRIVE.kero_refresh = function()
     local k = DRIVE.kero
     local res = core_call("kero", {})
-    local known, present, active = false, false, false
-    if res ~= nil and res.ok == 1 then
-        known = true
-        present = res.p == 1
-        active = present and res.e == 1
+    if res == nil or res.ok ~= 1 then
+        return -- transient RPC failure: keep the last known state (never grab the gearbox back)
     end
+    local known, present, active = true, res.p == 1, res.p == 1 and res.e == 1
     if k.known == known and k.present == present and k.active == active then
         return
     end
@@ -3001,6 +3003,11 @@ DRIVE.kero_refresh = function()
         vise.log("[driftify] KEROSENE state unavailable (core plugin 'kero' RPC)")
     end
     DRIVE.on_capability_changed()
+    -- Kerosene on: suspend our final-drive watch; off: resume it.
+    local kv = get_current_vehicle()
+    if kv ~= nil then
+        CFG.fd_arm(kv, if active then nil else FD.target[veh_key(kv)])
+    end
 end
 
 DRIVE.kerosene_text = function(): string
@@ -3148,6 +3155,9 @@ DRIVE.attach = function(veh: any, vkey: string, mkey: string)
     DRIVE.vkey = vkey
     DRIVE.mkey = mkey
     DRIVE.mode = if DRIVE.is_enabled() then DRIVE.mode_of(mkey) else 0
+    if DRIVE.kero.active then
+        CFG.fd_arm(veh, nil) -- Kerosene owns the gearbox: no final-drive watch
+    end
     if CUR_MH ~= nil then
         local okp, prof = pcall(profile_from_tiers, mkey, CUR_MH, CUR_TIERS)
         if okp and type(prof) == "table" then
@@ -3308,11 +3318,16 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         return
     end
     local mode = DRIVE.mode
-    if not DRIVE.core_ok then
-        return
-    end
     local rev_only = DRIVE.reverse_only_on()
     if mode == 0 and not rev_only then
+        -- Stock Auto 4 Hz 'gear' poll keeps the plugin final-drive watcher alive.
+        if FD.target[vkey] ~= nil and clock >= DRIVE.next_update then
+            DRIVE.next_update = clock + 0.25
+            DRIVE.get_count(veh)
+        end
+        return
+    end
+    if not DRIVE.core_ok then
         return
     end
 
@@ -3321,10 +3336,11 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
         if held then
             if DRIVE.rev_holding then
                 if clock >= DRIVE.reassert_at then
+                    -- Keep the clamp applied (the gearbox can move current/next gear).
                     DRIVE.set_range(veh, 0, 0)
                     DRIVE.last_max = 0
                     DRIVE.last_min = 0
-                    DRIVE.reassert_at = clock + 5.0
+                    DRIVE.reassert_at = clock + 0.5
                 end
                 return
             end
@@ -3339,7 +3355,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
                 DRIVE.set_range(veh, 0, 0)
                 DRIVE.last_max = 0
                 DRIVE.last_min = 0
-                DRIVE.reassert_at = clock + 5.0
+                DRIVE.reassert_at = clock + 0.5
                 DRIVE.gear = 0
                 DRIVE.cache_vkey = vkey
                 DRIVE.cache_gear = 0
@@ -3759,7 +3775,6 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     for _, fname in ipairs(APPLIED_FIELDS) do
         table.insert(prefetch_fields, fname)
     end
-    table.insert(prefetch_fields, "fMaxSpeedScale")
     local live = CFG.get_handling_many(veh, prefetch_fields) or {}
     local function live_get(name: string): number?
         local lv = live[name]
@@ -3838,10 +3853,9 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     plan("fHandBrakeForce", p.handbrake_force, 0.0, 100.0)
     local fd_field = p.final_drive
     if type(fd_field) == "number" then
-        local m_live = live_get("fMaxSpeedScale")
-        if type(m_live) == "number" and m_live == m_live and m_live >= 0.05 then
-            fd_field = math.clamp(fd_field / m_live, 0.1, 20.0)
-        end
+        -- Max-speed factor (C10+0x8C) after the native above = 1 + pct/100.
+        local m_want = math.max(0.05, 1.0 + (tonumber(p.top_speed_pct) or 0.0) / 100.0)
+        fd_field = math.clamp(fd_field / m_want, 0.1, 20.0)
     end
     plan("fFinalDriveRatio", fd_field, 0.1, 20.0)
 
@@ -4758,9 +4772,9 @@ local function make_options_menu(): any
         set_status("Custom drivetrain " .. (if on then "ON" else "OFF") .. note)
         CFG.sync_trans_ui()
     end, { id = "drive_enabled", desc = "Driftify Auto/Manual. OFF = stock." })
-    local kero_row = UI.info("Kerosene drivetrain (WIP)", DRIVE.kerosene_text(), {
+    local kero_row = UI.info("Kerosene drivetrain", DRIVE.kerosene_text(), {
         id = "kerosene",
-        desc = "Kerosene drivetrain state. Hand-off is not fully tested yet.",
+        desc = "Kerosene Drivetrain & Sound state; Driftify's gearbox pauses while it is active.",
     })
     return UI.menu("Options", {
         reset_row,
@@ -5204,7 +5218,7 @@ local function make_trans_menu(): any
             local rc = base_cost_of("reverse_only")
             return if rc > 0 then money(rc) else "Free"
         end)(),
-        desc = "One-time unlock: reverse button only reverses. (WIP: reverse timing not working at the moment.)",
+        desc = "One-time unlock: reverse button only reverses.",
         hidden = CFG.reverse_only_unlocked,
     })
     rev_toggle_row = UI.toggle("Reverse only", CFG.reverse_only, function(on: boolean)
@@ -5230,15 +5244,15 @@ local function make_trans_menu(): any
         DRIVE.on_capability_changed()
         CFG.sync_reverse_ui()
         set_status("Reverse Only " .. (if on then "ON" else "OFF"))
-    end, { id = "reverse_only", desc = "ON: reverse input only reverses. OFF: stock. (WIP: reverse timing not working at the moment.)", hidden = not CFG.reverse_only_unlocked })
-    rev_delay_row = UI.slider("Reverse delay (WIP)", {
+    end, { id = "reverse_only", desc = "ON: reverse input only reverses. OFF: stock.", hidden = not CFG.reverse_only_unlocked })
+    rev_delay_row = UI.slider("Reverse delay", {
         id = "reverse_delay",
         min = 0.0,
         max = 5.0,
         step = 0.05,
         value = CFG.reverse_delay,
         format = "%.2f s",
-        desc = "Not working at the moment. Hold time before reverse engages. 0 = instant.",
+        desc = "Hold time before reverse engages. 0 = instant.",
         hidden = not CFG.reverse_only_unlocked,
     }, function(v: number)
         if not CFG.reverse_only_unlocked then
@@ -6621,9 +6635,9 @@ vise.on_tick(function(dt: number)
             end
         end
 
-        -- Kerosene Drivetrain & Sound hand-off: poll its state at 1 Hz.
+        -- Kerosene Drivetrain & Sound hand-off: poll its state at 4 Hz.
         DRIVE.kero.poll += dt
-        if DRIVE.kero.poll >= 1.0 then
+        if DRIVE.kero.poll >= 0.25 then
             DRIVE.kero.poll = 0.0
             DRIVE.kero_refresh()
         end

@@ -9,7 +9,7 @@ Older history up to and including v0.3 is kept below and in
 
 ---
 
-## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias + Tyre Heat + Clutch Kick/Shift Lock
+## Unreleased - Drivetrain swap fix + Steering Lock + Drift Suspension + Brake Bias + Tyre Heat + Clutch Kick/Shift Lock + WIP fixes
 
 ### Added
 
@@ -85,9 +85,44 @@ Older history up to and including v0.3 is kept below and in
   `drift\heat.luau` (tyre heat model + toggle row), `drift\hud.luau` (HUD
   payload emit moved here), `drift\kick.luau` (Clutch Kick + Shift Lock) and
   `drift\summary.luau` (APPLY log summary) to keep the entry script under
-  VISE's 262,144-byte source limit (entry now 260,908 B, 1,236 B headroom).
+  VISE's 262,144-byte source limit (entry now 261,651 B, 493 B headroom).
 
 ### Fixed
+
+- **Reverse Only / Reverse delay (WIP item).**
+  - Reverse input detection is now analog-aware: `PAD::GET_CONTROL_NORMAL`
+    > 0.12 also counts alongside `PAD::IS_CONTROL_PRESSED` for the brake /
+    reverse hashes, so a light trigger or stick pull engages at once.
+  - While reverse is held the gear-range clamp (`_SET_VEHICLE_MAXIMUM_AND_
+    MINIMUM_GEAR(0, 0)`, which clamps current and next gear to 0) is
+    re-asserted every 0.5 s instead of every 5 s, so the gearbox cannot drift
+    out of the reverse clamp during a hold; release still restores the range
+    immediately (stock range in Stock Auto, 1..0 in Driftify Auto/Manual).
+  - Labels cleaned: Reverse Only / Reverse delay no longer carry WIP text;
+    slider is honestly documented as 0.00-5.00 s.
+- **Take-Off Acceleration / Top Speed final drive (WIP item).**
+  - The final drive written by `apply_profile` is now computed from the
+    requested top-speed pct: `(stock x Take-Off) / (1 + pct/100)` instead of
+    the prefetched `fMaxSpeedScale` (which was read before the
+    `MODIFY_VEHICLE_TOP_SPEED` native call, so Top Speed tier changes and
+    resets wrote a stale divisor, e.g. Reset left the final drive at
+    stock/1.25). The `fMaxSpeedScale` prefetch was removed.
+  - Stock Auto now runs the plugin final-drive watcher at 4 Hz via the cheap
+    `gear` RPC whenever a Take-Off / Top Speed target is armed, independent of
+    the speedometer being shown (previously the watcher only ran while the
+    speedo or a custom mode polled `gear`).
+  - Take-Off Acceleration labels and descriptions no longer carry WIP text.
+- **Kerosene drivetrain hand-off (WIP item).**
+  - State polling raised from 1 Hz to 4 Hz (`DRIVE.kero.poll` >= 0.25 s) so
+    pause/resume hand-off is quick.
+  - A transient `kero` RPC failure now keeps the last known state instead of
+    resetting to "not active" (which could have handed the gearbox back to
+    Driftify while Kerosene still owned it).
+  - While Kerosene's Drivetrain & Sound is active, Driftify's plugin
+    final-drive watcher is suspended (`fd_arm(veh, nil)` on the hand-off and on
+    entering a car with Kerosene active) and re-armed with the car's
+    `FD.target` when Kerosene turns off.
+  - Options row renamed to "Kerosene drivetrain" (no WIP tag).
 
 - **Drivetrain swap now changes the driven wheels (RWD / AWD / FWD), live.**
   GTA VI picks the driven wheels per wheel, not from `fDriveBiasFront` alone:
