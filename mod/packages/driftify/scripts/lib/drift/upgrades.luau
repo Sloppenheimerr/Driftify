@@ -160,8 +160,7 @@ U.list = {
         short = "Drift Susp",
         tab = "drift",
         base = 2500,
-        broken = true,
-        desc = "BROKEN: suspension fields cannot be written in this build; disabled until fixed.",
+        desc = "Lower ride height; damper damping + anti-roll x1.15/1.30/1.50 (calmer weight transfer).",
         stages = {
             { susp_mult = 1.15 },
             { susp_mult = 1.30 },
@@ -215,7 +214,7 @@ U.defs = {
     { id = "steering_lock", label = "Steering Lock", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "steer_mult", desc = "Steering lock multiplier x stock (countersteer authority; slider top = max). Stacks on the Drift Setup raise." },
     { id = "brake_force", label = "Brake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_mult", desc = "Brake force multiplier x stock (slider top = max)." },
     { id = "handbrake_force", label = "Handbrake Force", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "handbrake_mult", desc = "Handbrake force multiplier x stock (slider top = max)." },
-    { id = "drift_suspension", label = "Drift Suspension", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "susp_mult", broken = true, desc = "BROKEN: suspension fields cannot be written in this build; disabled until fixed." },
+    { id = "drift_suspension", label = "Drift Suspension", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "susp_mult", desc = "Damper damping + anti-roll x stock; lowers ride height as it stiffens (slider top = max)." },
     { id = "brake_bias", label = "Brake Bias", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_bias_mult", desc = "Front brake bias x stock: below 1.00 = more rear trail-brake rotation (slider top = max)." },
     { id = "chassis", label = "Crash Deformation", min = 0.0, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "deform_mult", desc = "Body deformation x stock: 0 = indestructible, 1.00 = stock, 10 = flimsy." },
 }

@@ -12,9 +12,10 @@ script's synchronous `driftify:rpc` host events.
 
 ---
 
-## What's new in 0.5.1 - Interactive installer
+## What's new in 0.5.1 - Interactive installer + Drift Suspension fix
 
 - **Installer menu + Find Folder (`Install-Driftify.bat` / `.ps1`):** auto-detects **Vodka Continued** and **LarpMoreBetter (LMB)** (v0.9.x root and legacy `bin`) and lists each with its VISE version instead of installing everywhere silently. Pick a numbered target to install only there, use **[F] Find another folder...** for an unrecognized runner (folder picker with typed-path fallback; also checks direct subfolders such as `bin`), **[A]** to install to all detected runners or **[Q]** to quit. **VISE must already be installed in the chosen folder** (`vise_core.dll` and `plugins\vise-luau.asi`); Driftify only adds `packages\driftify\`. Non-interactive `-TargetDir <vise-root>` and `-All` switches skip the menu.
+- **Drift Suspension fixed and re-enabled (plugin 0.3.5):** the BROKEN state is removed. The plugin now resolves the live `SuspensionHandlingData` container (`0xC746F5ED`, `+0x08` array) and its per-axle `SuspensionInfo` blocks (`0xBDAF2DC0`), with a direct-key fallback, and writes damping / ride-height / anti-roll targets to both axle blocks. Drift Suspension is selectable again in the Drift tab and F6 Sliders, included in profiles, and re-asserted at 4 Hz.
 
 ## What's new in 0.5.0 (changes since v0.4.0) - Drift features
 
@@ -158,7 +159,7 @@ LB + D-Pad Right) to open Driftify.
   (stock = 1.00), High-Speed Traction x0-2000, Front Grip x0-2000, Rear Grip
   bias -3..+3 (x0.50-1.75), Take-Off Acceleration, Top Speed +0-100%, Steering
   Lock x0.50.. (multiplies the game base incl. the Drift Setup raise), Drift
-  Suspension x0.50.. (BROKEN/disabled in 0.5.0), Brake
+  Suspension x0.50.. (damper damping + anti-roll, lowers ride height), Brake
   Bias x0.50.. (front share; below 1.00 = more rear trail-brake), Brake Force,
   Handbrake Force and Reinforced Chassis deformation x0-10. Absolute
   sliders run to the plugin field limits; multiplier sliders top out at the
@@ -262,9 +263,11 @@ LB + D-Pad Right) to open Driftify.
   **Drift tab:** **Handbrake Force** (`fHandBrakeForce` x1.25/1.60/2.00),
   **Steering Lock** (`fSteeringLock` x1.10/1.20/1.30; multiplies the game's
   current steering base, so it stacks on the steering-lock raise from the game's
-  Drift Setup item), **Drift Suspension** (**BROKEN in 0.5.0**: greyed out,
-  skipped by navigation and not applied; saved tiers stay inactive until fixed),
-  **Brake Bias** (`fBrakeBias` x0.92/0.84/0.76; more rear trail-brake rotation,
+  Drift Setup item), **Drift Suspension** (damping
+  `fSuspensionCompDamp`/`fSuspensionReboundDamp` and `fAntiRollBarForce`
+  x1.15/1.30/1.50, ride height `fSuspensionRaise` drops 0.015/0.030/0.050 m;
+  applied to both front and rear `SuspensionInfo` blocks, anti-roll floors at
+  0.15/0.30/0.50 on cars whose stock bar force is 0), **Brake Bias** (`fBrakeBias` x0.92/0.84/0.76; more rear trail-brake rotation,
   cars with stock bias 0 tune from 0.55 and restore 0 when removed) and
   **Reinforced Chassis** (`fDeformationScale` x0.75/0.50/0.25).
   **Handling tab:** **Engine Power** (x1.4/1.9/2.5), **Take-Off Acceleration**
@@ -284,8 +287,8 @@ LB + D-Pad Right) to open Driftify.
   (`SET_VEHICLE_REDUCE_GRIP`, lower grip). **T3** keeps reduce-grip and adds the
   1.2x engine power tune; Steering Lock stays active across Drift Setup
   add/remove (the stock base is refreshed automatically), and Brake Bias is
-  re-asserted after the Drift Setup rebuild (and at 4 Hz while fitted).
-  Drift Suspension is BROKEN/disabled in 0.5.0. Drift
+  re-asserted after the Drift Setup rebuild (and at 4 Hz while fitted); Drift
+  Suspension is re-asserted the same way. Drift
   Kit no longer takes over inputs or changes the default transmission mode;
   Stock Auto stays the default for cars with no saved mode.
 - Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /
@@ -473,14 +476,12 @@ release (`v0.5.1` for version 0.5.1).
   drive data shared by cars of the same model, so while a swap is active other
   cars of that model nearby drive the same way; the stock weights/flags are
   restored when you reset/revert the car or switch to another vehicle.
-- **Drift Suspension is BROKEN in 0.5.0:** the game's 4 suspension fields
-  cannot be resolved through the live handling map yet, so the Drift tab row
-  and F6 slider are greyed out, marked BROKEN, skipped by menu navigation and
-  not applied. Existing saved suspension tiers/sliders are kept but inactive;
-  Brake Bias and all other upgrades still apply normally.
-- **Still to verify in-game after 0.5.0:** Shift Lock trigger conditions
-  (Manual or Driftify Auto, speed >= 7 m/s, gear above 1), Brake Force /
-  Handbrake Force tiers and the remaining Tune-page sliders.
+- **Drift Suspension (fixed in 0.5.1, plugin 0.3.5):** resolves the live
+  `SuspensionHandlingData` container and both axle `SuspensionInfo` blocks;
+  pending in-game verification.
+- **Still to verify in-game:** Shift Lock trigger conditions (Manual or
+  Driftify Auto, speed >= 7 m/s, gear above 1), Brake Force / Handbrake Force
+  tiers and the remaining Tune-page sliders.
 
 ---
 

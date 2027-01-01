@@ -3,7 +3,7 @@
 All notable changes to **Driftify** (GTA VI 1.0.2.1, stock VISE 1.2.x).
 Official mod version: **0.5.1**.
 
-**v0.5.1 lists ONLY the installer change from v0.5.0.**
+**v0.5.1 lists the installer update and the Drift Suspension fix from v0.5.0.**
 Older history up to and including v0.5.0 is kept below and in
 `CHANGELOG-full-history.md` in the source tree.
 
@@ -33,6 +33,18 @@ Older history up to and including v0.5.0 is kept below and in
     `-Force`; adds `-All`. `Install-Driftify.bat` now launches PowerShell with
     `-STA` so the folder picker works reliably. Existing backup, legacy
     flat-file cleanup and package copy behavior is unchanged.
+- **Drift Suspension fixed and re-enabled (plugin 0.3.5):**
+  - The live C17 map exposes the `SuspensionHandlingData` container
+    (`0xC746F5ED`, 0x48 B) whose `+0x08` array holds one `SuspensionInfo`
+    block (`0xBDAF2DC0`, 0xF0 B) per axle; the plugin now resolves that
+    container (supporting `{ptr,count,cap}` and `{count,cap,ptr}` layouts and
+    an inline fallback) and falls back to the direct `0xBDAF2DC0` key.
+  - Suspension field reads/writes now target every resolved axle block
+    (front + rear): damping, ride height and anti-roll changes apply to both,
+    verified with an offline harness container layout.
+  - Removed the 0.5.0 BROKEN state: Drift Suspension is selectable again in
+    the Drift tab / F6 Sliders, planned by `Susp.plan` and re-asserted by
+    `Susp.apply` / `aux_on` at 4 Hz.
 
 ---
 

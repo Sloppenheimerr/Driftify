@@ -3773,7 +3773,7 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     end
     plan("fDriveBiasFront", p.drive_bias, 0.0, 1.0)
     plan("fBrakeForce", p.brake_force, 0.0, 100.0)
-    Susp.plan(plan, p) -- fBrakeBias (Drift Suspension paused as BROKEN)
+    Susp.plan(plan, p) -- fBrakeBias + 4 Drift Suspension fields
     plan("fDeformationScale", p.deform_scale, 0.0, 10.0)
     plan("fHandBrakeForce", p.handbrake_force, 0.0, 100.0)
     local fd_field = p.final_drive
@@ -6605,8 +6605,8 @@ vise.on_tick(function(dt: number)
                 local ov = CFG.slider_overrides[CFG.cur_mkey]
                 local steer_on = (CUR_TIERS.steering_lock or 0) > 0 or (CUR_TIERS.drift_kit or 0) > 0
                     or (ov ~= nil and ov.steering_lock ~= nil)
-                local aux_on = (CUR_TIERS.brake_bias or 0) > 0
-                    or (ov ~= nil and ov.brake_bias ~= nil)
+                local aux_on = (CUR_TIERS.drift_suspension or 0) > 0 or (CUR_TIERS.brake_bias or 0) > 0
+                    or (ov ~= nil and (ov.drift_suspension ~= nil or ov.brake_bias ~= nil))
                 local grip_on = Heat.enabled or (CUR_TIERS.high_traction or 0) > 0
                     or (CUR_TIERS.front_tyre_grip or 0) > 0 or (CUR_TIERS.rear_grip or 0) > 0
                     or (ov ~= nil and (ov.high_traction ~= nil or ov.front_tyre_grip ~= nil or ov.rear_grip ~= nil))

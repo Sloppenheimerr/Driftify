@@ -54,7 +54,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.4";
+constexpr const char* kPluginVersion = "0.3.5";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -131,11 +131,19 @@ constexpr std::size_t kBrakeTyreRearSlideOffset = 0x158u;
 constexpr std::size_t kBrakeTyreRearCurveOffset = 0x15Cu;
 constexpr std::size_t kBrakeRawReadMaxOffset = 0x210u;
 
-// Suspension handling block (PSIN class 0xBDAF2DC0, 240 bytes) from the same
-// car handling map. Class descriptor pointer global 0x06C3C4F8 (+0x68 key);
-// getter 0x03E32410 (`mov rax, [global]; ret`) is only used as a signature check.
+// Suspension handling blocks from the same car handling map. Per-axle
+// SuspensionInfo (PSIN class 0xBDAF2DC0, 240 bytes) lives inside the runtime
+// SuspensionHandlingData container (class 0xC746F5ED, 0x48 bytes) which holds
+// an array of SuspensionInfo pointers (one per axle) at +0x08. The car map can
+// expose either the container or a single SuspensionInfo under its own key.
+// Class descriptor pointer global 0x06C3C4F8 (+0x68 key); getter 0x03E32410
+// (`mov rax, [global]; ret`) is only used as a signature check.
 constexpr uintptr_t kSuspClassGetterRva = 0x03E32410u;
 constexpr uintptr_t kSuspClassGlobalRva = 0x06C3C4F8u;
+constexpr uint32_t kSuspContainerKey = 0xC746F5EDu;
+constexpr std::size_t kSuspContainerArrayOffset = 0x08u;
+constexpr std::size_t kSuspAxlesOffset = 0xD8u;
+constexpr uint32_t kSuspMaxBlocks = 4u;
 constexpr std::size_t kSuspCompDampOffset = 0x08u;
 constexpr std::size_t kSuspReboundDampOffset = 0x0Cu;
 constexpr std::size_t kSuspRaiseOffset = 0x9Cu;
@@ -240,6 +248,8 @@ struct ResolvedTarget {
     uintptr_t component_addr = 0;
     uintptr_t target_addr = 0;
     uintptr_t aux_addr = 0;
+    uintptr_t more_addr[4] = {};
+    uint8_t more_count = 0;
 };
 
 // Drivetrain layout override mode (plugin RPC "drive_layout" / Lua CFG.drive_layout_mode).
@@ -531,7 +541,8 @@ struct RpcLookup {
     bool brake_ready = false;
     uintptr_t brake_block = 0;
     bool susp_ready = false;
-    uintptr_t susp_block = 0;
+    uintptr_t susp_blocks[kSuspMaxBlocks] = {};
+    uint32_t susp_count = 0;
     bool tx_ready = false;
     uintptr_t tx = 0;
 };
@@ -700,14 +711,11 @@ uintptr_t lookup_handling_block(uintptr_t map, uint32_t key, uintptr_t expect_vt
     return 0u;
 }
 
-// Suspension handling block (PSIN class 0xBDAF2DC0) from the car's handling map:
-// same lookup as the brake/steer block, key read from the class descriptor.
-uintptr_t resolve_suspension_block_live(uintptr_t veh_ptr) noexcept
+// The vehicle's C17 sub-handling map (Swiss table).
+uintptr_t resolve_handling_map_live(uintptr_t veh_ptr) noexcept
 {
-    if (!g_state.handling_map || veh_ptr < kMinValidPtr ||
-        g_state.susp_class_global_addr < kMinValidPtr || g_state.faulted.load()) {
+    if (!g_state.handling_map || veh_ptr < kMinValidPtr || g_state.faulted.load())
         return 0u;
-    }
     uint32_t entity_id = 0u;
     if (!read_val(veh_ptr + kEcsHandleOffset, entity_id))
         return 0u;
@@ -716,28 +724,187 @@ uintptr_t resolve_suspension_block_live(uintptr_t veh_ptr) noexcept
         note_fault("handling_map");
         return 0u;
     }
-    const uintptr_t map = call.result;
-    if (map < kMinValidPtr)
-        return 0u;
-    uintptr_t klass = 0u;
-    uint32_t key = 0u;
-    if (!read_val(g_state.susp_class_global_addr, klass) || klass < kMinValidPtr ||
-        !read_val(klass + kBrakeClassKeyOffset, key)) {
-        return 0u;
-    }
-    return lookup_handling_block(map, key, 0u);
+    return call.result >= kMinValidPtr ? call.result : 0u;
 }
 
-uintptr_t find_suspension_block(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexcept
+// A readable SuspensionInfo block (0xBDAF2DC0, 0xF0 bytes) has plausible
+// damping / raise / anti-roll floats at the known offsets.
+bool susp_block_plausible(uintptr_t block) noexcept
 {
-    if (lk != nullptr && lk->susp_ready)
-        return lk->susp_block;
-    const uintptr_t block = resolve_suspension_block_live(veh_ptr);
+    if (block < kMinValidPtr)
+        return false;
+    float comp = 0.0f, reb = 0.0f, raise = 0.0f, arb = 0.0f;
+    if (!read_val(block + kSuspCompDampOffset, comp) ||
+        !read_val(block + kSuspReboundDampOffset, reb) ||
+        !read_val(block + kSuspRaiseOffset, raise) ||
+        !read_val(block + kSuspAntiRollForceOffset, arb)) {
+        return false;
+    }
+    if (!std::isfinite(comp) || !std::isfinite(reb) || !std::isfinite(raise) ||
+        !std::isfinite(arb)) {
+        return false;
+    }
+    return comp >= 0.0f && comp <= 20.0f && reb >= 0.0f && reb <= 40.0f &&
+           raise >= -0.5f && raise <= 0.5f && arb >= 0.0f && arb <= 10.0f;
+}
+
+void add_susp_block(uintptr_t block, uintptr_t out[], uint32_t& count) noexcept
+{
+    if (block < kMinValidPtr || count >= kSuspMaxBlocks)
+        return;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (out[i] == block)
+            return;
+    }
+    out[count++] = block;
+}
+
+bool collect_susp_array(uintptr_t data, uint32_t n, uintptr_t out[], uint32_t& count) noexcept
+{
+    if (data < kMinValidPtr || n == 0u || n > kSuspMaxBlocks)
+        return false;
+    uintptr_t tmp[kSuspMaxBlocks] = {};
+    uint32_t ntmp = 0u;
+    bool ptrs_ok = true;
+    for (uint32_t i = 0u; i < n; ++i) {
+        uintptr_t elem = 0u;
+        if (!read_val(data + static_cast<uintptr_t>(i) * sizeof(uintptr_t), elem) ||
+            !susp_block_plausible(elem)) {
+            ptrs_ok = false;
+            break;
+        }
+        add_susp_block(elem, tmp, ntmp);
+    }
+    if (ptrs_ok && ntmp > 0u) {
+        for (uint32_t i = 0u; i < ntmp && count < kSuspMaxBlocks; ++i)
+            add_susp_block(tmp[i], out, count);
+        return count > 0u;
+    }
+    // Fallback: the array holds the 0xF0-byte SuspensionInfo records inline.
+    ntmp = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const uintptr_t elem = data + static_cast<uintptr_t>(i) * 0xF0u;
+        if (!susp_block_plausible(elem))
+            return false;
+        add_susp_block(elem, tmp, ntmp);
+    }
+    for (uint32_t i = 0u; i < ntmp && count < kSuspMaxBlocks; ++i)
+        add_susp_block(tmp[i], out, count);
+    return count > 0u;
+}
+
+void log_susp_resolution(uint32_t count, const char* via, uintptr_t block0, uint32_t w0lo,
+                         uint32_t w1lo) noexcept
+{
+    static std::atomic<int> logs{0};
+    if (logs.fetch_add(1, std::memory_order_relaxed) >= 6)
+        return;
+    uint32_t axles = 0u;
+    if (block0 >= kMinValidPtr)
+        (void)read_val(block0 + kSuspAxlesOffset, axles);
+    char line[224]{};
+    std::snprintf(line, sizeof(line),
+                  "driftify-core: suspension %s: blocks=%u first=0x%llX axles=0x%X words=%08X/%08X",
+                  via, count, static_cast<unsigned long long>(block0), axles, w0lo, w1lo);
+    log_line(VISE_LOG_INFO, line);
+}
+
+// Resolves every SuspensionInfo block for the car. The live C17 map exposes
+// SuspensionHandlingData (0xC746F5ED) whose +0x08 array holds one
+// SuspensionInfo pointer per axle; some cars/maps may expose 0xBDAF2DC0
+// directly. Both are supported and all found blocks are returned.
+uint32_t resolve_suspension_blocks_live(uintptr_t veh_ptr, uintptr_t out[kSuspMaxBlocks]) noexcept
+{
+    for (uint32_t i = 0u; i < kSuspMaxBlocks; ++i)
+        out[i] = 0u;
+    uint32_t count = 0u;
+    const uintptr_t map = resolve_handling_map_live(veh_ptr);
+    if (map < kMinValidPtr)
+        return 0u;
+
+    const uintptr_t container = lookup_handling_block(map, kSuspContainerKey, 0u);
+    if (container >= kMinValidPtr) {
+        uint64_t w0 = 0u, w1 = 0u;
+        if (read_val(container + kSuspContainerArrayOffset, w0) &&
+            read_val(container + kSuspContainerArrayOffset + 8u, w1)) {
+            const uint32_t w0lo = static_cast<uint32_t>(w0 & 0xFFFFFFFFull);
+            const uint32_t w1lo = static_cast<uint32_t>(w1 & 0xFFFFFFFFull);
+            // Common runtime layouts: {ptr, u32 count, u32 cap} (data first) or
+            // {u32 count, u32 cap, ptr} (count first). RAGE atArray<T> stores a
+            // 16-bit size + 16-bit capacity, so for the data-first layout the
+            // axle count is the low u16 of w1 and capacity is the high u16.
+            // Reading the full low u32 yields (capacity<<16)|size, which looks
+            // like a huge count and rejects every multi-axle car.
+            const uint32_t size16 = w1lo & 0xFFFFu;
+            count = 0u;
+            if (size16 > 0u && size16 <= kSuspMaxBlocks &&
+                collect_susp_array(static_cast<uintptr_t>(w0), size16, out, count)) {
+                log_susp_resolution(count, "container(ptr-first,u16)", out[0], w0lo, w1lo);
+                return count;
+            }
+            count = 0u;
+            if (collect_susp_array(static_cast<uintptr_t>(w0), w1lo, out, count)) {
+                log_susp_resolution(count, "container(ptr-first)", out[0], w0lo, w1lo);
+                return count;
+            }
+            count = 0u;
+            if (collect_susp_array(static_cast<uintptr_t>(w1), w0lo, out, count)) {
+                log_susp_resolution(count, "container(count-first)", out[0], w0lo, w1lo);
+                return count;
+            }
+        }
+    }
+
+    uintptr_t klass = 0u;
+    uint32_t key = 0u;
+    if (g_state.susp_class_global_addr >= kMinValidPtr &&
+        read_val(g_state.susp_class_global_addr, klass) && klass >= kMinValidPtr &&
+        read_val(klass + kBrakeClassKeyOffset, key)) {
+        const uintptr_t block = lookup_handling_block(map, key, 0u);
+        if (susp_block_plausible(block)) {
+            out[0] = block;
+            log_susp_resolution(1u, "direct", block, 0u, 0u);
+            return 1u;
+        }
+    }
+
+    static std::atomic<int> fails{0};
+    if (fails.fetch_add(1, std::memory_order_relaxed) < 4) {
+        uint64_t w0 = 0u, w1 = 0u;
+        if (container >= kMinValidPtr) {
+            (void)read_val(container + kSuspContainerArrayOffset, w0);
+            (void)read_val(container + kSuspContainerArrayOffset + 8u, w1);
+        }
+        char line[224]{};
+        std::snprintf(line, sizeof(line),
+                      "driftify-core: suspension map lookup failed: map=0x%llX container=0x%llX words=%016llX/%016llX",
+                      static_cast<unsigned long long>(map),
+                      static_cast<unsigned long long>(container),
+                      static_cast<unsigned long long>(w0),
+                      static_cast<unsigned long long>(w1));
+        log_line(VISE_LOG_WARN, line);
+    }
+    return 0u;
+}
+
+uint32_t find_suspension_blocks(uintptr_t veh_ptr, RpcLookup* lk, uintptr_t out[kSuspMaxBlocks]) noexcept
+{
+    if (lk != nullptr && lk->susp_ready) {
+        for (uint32_t i = 0u; i < lk->susp_count && i < kSuspMaxBlocks; ++i)
+            out[i] = lk->susp_blocks[i];
+        return lk->susp_count;
+    }
+    uintptr_t blocks[kSuspMaxBlocks] = {};
+    const uint32_t count = resolve_suspension_blocks_live(veh_ptr, blocks);
     if (lk != nullptr) {
         lk->susp_ready = true;
-        lk->susp_block = block;
+        lk->susp_count = count;
+        for (uint32_t i = 0u; i < kSuspMaxBlocks; ++i)
+            lk->susp_blocks[i] = blocks[i];
     }
-    return block;
+    for (uint32_t i = 0u; i < count && i < kSuspMaxBlocks; ++i)
+        out[i] = blocks[i];
+    return count;
 }
 
 uintptr_t ensure_unique_handling_clone(uintptr_t veh_ptr, uintptr_t c10_comp,
@@ -1184,11 +1351,15 @@ bool resolve_field_target(uintptr_t veh_ptr, const FieldDesc& field, ResolvedTar
         return true;
     }
     case StorageKind::suspension_block_f32: {
-        const uintptr_t block = find_suspension_block(veh_ptr, lk);
-        if (block < kMinValidPtr)
+        uintptr_t blocks[kSuspMaxBlocks] = {};
+        const uint32_t count = find_suspension_blocks(veh_ptr, lk, blocks);
+        if (count == 0u || blocks[0] < kMinValidPtr)
             return false;
-        out.component_addr = block;
-        out.target_addr = block + field.offset;
+        out.component_addr = blocks[0];
+        out.target_addr = blocks[0] + field.offset;
+        out.more_count = 0u;
+        for (uint32_t i = 1u; i < count && out.more_count < 4u; ++i)
+            out.more_addr[out.more_count++] = blocks[i] + field.offset;
         return true;
     }
     case StorageKind::final_drive_f32: {
@@ -1280,9 +1451,20 @@ bool read_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
             out_value = raw;
         }
         return true;
+    case StorageKind::suspension_block_f32: {
+        if (!std::isfinite(raw))
+            return false;
+        for (uint8_t i = 0u; i < target.more_count; ++i) {
+            float extra = 0.0f;
+            if (!read_val(target.more_addr[i], extra) || !std::isfinite(extra))
+                return false;
+        }
+        out_raw = raw;
+        out_value = raw;
+        return true;
+    }
     case StorageKind::component_f32:
     case StorageKind::handling_data_f32:
-    case StorageKind::suspension_block_f32:
     case StorageKind::final_drive_f32:
         if (!std::isfinite(raw))
             return false;
@@ -1297,9 +1479,17 @@ bool write_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
                           float value) noexcept
 {
     switch (field.kind) {
+    case StorageKind::suspension_block_f32: {
+        if (!write_val(target.target_addr, value))
+            return false;
+        for (uint8_t i = 0u; i < target.more_count; ++i) {
+            if (!write_val(target.more_addr[i], value))
+                return false;
+        }
+        return true;
+    }
     case StorageKind::component_f32:
     case StorageKind::handling_data_f32:
-    case StorageKind::suspension_block_f32:
     case StorageKind::final_drive_f32:
         return write_val(target.target_addr, value);
     case StorageKind::brake_steer_block_f32: {
