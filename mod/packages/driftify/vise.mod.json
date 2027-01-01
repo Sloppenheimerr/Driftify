@@ -2,7 +2,7 @@
   "schema": "vise.mod.v1",
   "id": "driftify",
   "name": "Driftify",
-  "version": "0.6.0",
+  "version": "0.6.2",
   "entry": "scripts/driftify.luau",
   "plugins": ["plugins/driftify-core.asi"],
   "modshop": ["modshop/driftify.modshop.json"],

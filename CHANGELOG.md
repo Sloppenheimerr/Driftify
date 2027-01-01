@@ -1,11 +1,47 @@
 # Driftify — Changelog
 
 All notable changes to **Driftify** (GTA VI 1.0.2.1, stock VISE 1.2.x).
-Official mod version: **0.6.0**.
+Official mod version: **0.6.2**.
 
-**v0.6.0 lists every change since v0.5.1 (the previous GitHub release).**
+**v0.6.2 lists changes since v0.6.0. v0.6.0 lists every change since v0.5.1.**
 Older history up to and including v0.5.1 is kept below and in
 `CHANGELOG-full-history.md` in the source tree.
+
+---
+
+## 2027-01-01 - v0.6.2 (changes since v0.6.0)
+
+### Added
+
+- **Startup "Drift scoring & HUD" question:** after the leaderboard opt-in/out
+  prompt on the first F5 open, asks whether to enable drift scoring. **Yes**
+  turns on drift scoring, speedometer, drift meter, full drift HUD, tyre heat
+  and trick bonuses; assists and drivetrain extras stay untouched. **No**
+  keeps those off. Choice saved in `driftify_cfg_v2` (`scoring_setup_decided`).
+- **One-time defaults migration:** saves from the all-OFF 0.6.0 build get
+  drift scoring, speedometer, drift meter, full drift HUD, trick bonuses and
+  tyre heat enabled once (`options_on_v3`), then see the startup question.
+
+### Changed
+
+- **Default options:** drift scoring, speedometer, drift meter, full drift
+  HUD, trick bonuses and tyre heat now spawn ON; driving assists, Shift Lock,
+  Reverse Only, Debug logging and custom drivetrain still spawn OFF; all
+  default prices remain $0.
+- **Options menu sync:** rows now reflect the loaded config on startup and on
+  open instead of showing compile-time defaults.
+- **Disable all extras** no longer clears the Trick bonuses preference, so
+  re-enabling scoring restores trick popups.
+
+### Fixed
+
+- **Score card / trick popups missing after Disable all extras:**
+  `tricks_enabled` is preserved and restored by the migration; scoring and
+  trick HUDs show when scoring is on.
+- **Per-file limit:** moved the Diagnostics self-test into
+  `scripts/lib/drift/selftest.luau`; `driftify.luau` stays under VISE's
+  262,144-byte per-file limit.
+- `vise.mod.json` version **0.6.2**.
 
 ---
 

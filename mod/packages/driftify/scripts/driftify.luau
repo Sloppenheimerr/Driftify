@@ -1,5 +1,5 @@
 --!strict
--- driftify.luau v0.6.0 (VISE / GTA VI 1.0.2.1)
+-- driftify.luau v0.6.2 (VISE / GTA VI 1.0.2.1)
 -- Per-car tiered Drift & Handling upgrades, Direct2D side-menu GUI, live car
 -- stats, editable prices, and debug probes.
 --
@@ -154,13 +154,14 @@ local CFG = {
     tune_pad = 2,
     slider_overrides = {} :: { [string]: { [string]: number } },
     speed_unit = 0, -- speedometer units: 0 = MPH, 1 = KM/H
-    -- Every optional extra spawns OFF by default (same state as Options >
-    -- Disable all extras): scoring, HUD cards, assists, heat, Coast, Shift
-    -- Lock, Reverse Only and custom drivetrain. Turn on what you want.
-    scoring_enabled = false, -- Options > Drift scoring (OFF = no combo scoring / Club points)
-    speedo = false, -- show Driftify's speedometer HUD card (Options toggle)
-    drift_meter = false, -- show Driftify's Drift Combo HUD card (Options toggle)
-    hud_full = false, -- ON: full drift HUD (slip bar, target, nose/travel, assist); OFF: regular card
+    -- Defaults: speedometer HUD, drift card, drift scoring and tyre heat are ON.
+    -- Assists, Coast, Shift Lock, Reverse Only and custom drivetrain stay OFF.
+    scoring_enabled = true, -- Options > Drift scoring (OFF = no combo scoring / Club points)
+    speedo = true, -- show Driftify's speedometer HUD card (Options toggle)
+    drift_meter = true, -- show Driftify's Drift Combo HUD card (Options toggle)
+    hud_full = true, -- ON: full drift HUD (slip bar, target, nose/travel, assist); OFF: regular card
+    options_on_v3 = true, -- migration flag (old saves lack it and get defaults turned on once)
+    scoring_setup_decided = false, -- first-run startup question: drift scoring + HUD on or off
     debug_log = false, -- ON: log the detailed WRITE/STOCK field dumps (diagnostics)
     -- Global custom drivetrain switch (Options toggle). OFF = stock gearbox;
     -- also auto-paused while Kerosene's drivetrain is active.
@@ -753,7 +754,8 @@ local function save_cfg()
         tune_key = CFG.tune_key, tune_pad = CFG.tune_pad,
         speed_unit = CFG.speed_unit, scoring_enabled = CFG.scoring_enabled,
         speedo = CFG.speedo, drift_meter = CFG.drift_meter,
-        hud_full = CFG.hud_full,
+        hud_full = CFG.hud_full, options_on_v3 = CFG.options_on_v3,
+        scoring_setup_decided = CFG.scoring_setup_decided,
         debug_log = CFG.debug_log,
         drive_enabled = CFG.drive_enabled,
         shift_up_key = CFG.shift_up_key, shift_down_key = CFG.shift_down_key,
@@ -855,6 +857,9 @@ local function load_cfg()
     if type(t.hud_full) == "boolean" then
         CFG.hud_full = t.hud_full
     end
+    if type(t.scoring_setup_decided) == "boolean" then
+        CFG.scoring_setup_decided = t.scoring_setup_decided
+    end
     if type(t.debug_log) == "boolean" then
         CFG.debug_log = t.debug_log
     end
@@ -930,6 +935,20 @@ local function load_cfg()
     end
     if CFG.shift_up_pad == CFG.shift_down_pad then
         CFG.shift_down_pad = if CFG.shift_up_pad == 2 then 1 else 2
+    end
+    -- One-time migration for saves from the all-OFF default build: turn the
+    -- score card, speedometer, drift meter, trick bonuses and tyre heat on once.
+    -- Anyone who wants minimal can still use Options > Disable all extras or the
+    -- first-run drift scoring question.
+    if t.options_on_v3 ~= true then
+        CFG.scoring_enabled = true
+        CFG.speedo = true
+        CFG.drift_meter = true
+        CFG.hud_full = true
+        CFG.options_on_v3 = true
+        CFG._migrate_tricks = true
+        Heat.set_enabled(true)
+        save_cfg()
     end
 end
 
@@ -3855,6 +3874,39 @@ end
 
 CFG.options_menu = make_options_menu()
 
+-- Push loaded config into the Options menu rows (the menu is built before
+-- load_cfg runs, so without this it would show the compile-time defaults).
+CFG.sync_options_ui = function()
+    local o = CFG.ui_opts
+    if o ~= nil then
+        if o.scoring ~= nil then o.scoring.value = CFG.scoring_enabled == true end
+        if o.speedo ~= nil then o.speedo.value = CFG.speedo == true end
+        if o.drift_meter ~= nil then o.drift_meter.value = CFG.drift_meter == true end
+        if o.hud_full ~= nil then o.hud_full.value = CFG.hud_full == true end
+        if o.debug ~= nil then o.debug.value = CFG.debug_log == true end
+        if o.heat ~= nil then o.heat.value = Heat.enabled == true end
+        if o.drive ~= nil then o.drive.value = CFG.drive_enabled == true end
+    end
+    local m = CFG.options_menu
+    if m ~= nil then
+        local function badge(id: string, text: string)
+            local r = m:get(id)
+            if r ~= nil then
+                r.badge = text
+            end
+        end
+        badge("menu_key", CFG.menu_key)
+        badge("menu_pad", (CFG.menu_pads[CFG.menu_pad] or CFG.menu_pads[1]).label)
+        badge("tune_key", CFG.tune_key)
+        badge("tune_pad", (CFG.menu_pads[CFG.tune_pad] or CFG.menu_pads[2] or CFG.menu_pads[1]).label)
+        badge("speed_units", if CFG.speed_unit == 1 then "KM/H" else "MPH")
+        local aa = m:get("auto_apply")
+        if aa ~= nil then aa.value = CFG.auto_apply == true end
+        local st = m:get("sticky")
+        if st ~= nil then st.value = CFG.sticky == true end
+    end
+end
+
 -- Drift scoring tunables (module SC.cfg) + presets -------------------------
 
 local SCORE_KEY = "driftify_scoring_v1"
@@ -4088,6 +4140,32 @@ local function apply_scoring_lock()
         CFG._scoring_lock_saved = nil
         CFG.score_preset = scoring_match_preset()
     end
+end
+
+-- First-run question (asked right after the leaderboard opt-in/out prompt):
+-- Yes = drift scoring + every drift HUD/card + tyre heat + trick bonuses ON,
+-- assists/drivetrain extras are left untouched. No = those scoring HUD extras OFF.
+local function apply_scoring_choice(on: boolean)
+    CFG.scoring_setup_decided = true
+    CFG.scoring_enabled = on
+    CFG.speedo = on
+    CFG.drift_meter = on
+    CFG.hud_full = on
+    SC.cfg.tricks_enabled = on
+    Heat.set_enabled(on)
+    if not on then
+        HUD.drift_visible = false
+        HUD.trick_visible = false
+        HUD.speed_shown = false
+        RUN.trick_until = 0.0
+        SC.clear_combo()
+    end
+    save_cfg()
+    save_scoring()
+    CFG.sync_options_ui()
+    sync_scoring_ui()
+    HUD.dirty = true
+    set_status(if on then "Drift scoring + HUD on (assists unchanged)" else "Drift scoring + HUD off")
 end
 
 CFG.make_scoring_rows = function(): { any }
@@ -4980,6 +5058,12 @@ end
 load_cfg()
 UI.slider_interval = CFG.slider_interval or 5
 load_scoring()
+if CFG._migrate_tricks == true then
+    CFG._migrate_tricks = nil
+    SC.cfg.tricks_enabled = true
+    save_scoring()
+end
+CFG.sync_options_ui()
 load_prices()
 load_tiers()
 load_stock()
@@ -5019,316 +5103,43 @@ CFG.lb_setup_menu = UI.menu("Leaderboard", LB.setup_rows(UI, function(_joined: b
     if CFG.lb_setup_menu ~= nil and UI.is_open(CFG.lb_setup_menu) then
         UI.unfocus(CFG.lb_setup_menu)
     end
+    if not CFG.scoring_setup_decided and CFG.scoring_setup_menu ~= nil then
+        UI.toggle_open(CFG.scoring_setup_menu)
+    end
 end))
 CFG.lb_menu = LB.make_menu(UI)
-
--- Self-test -----------------------------------------------------------------
--- Options > Diagnostics > Run self-test: side-effect-free checks of the plugin
--- bridge, handling read/write, suspension, drivetrain, gearbox, game natives,
--- storage, modules, Mod Shop, leaderboard RPC and scoring logic. Each result is
--- shown as a PASS / FAIL / SKIP row (detail on the row's description line),
--- logged as SELFTEST lines and summarised in the notice card after closing the
--- menu for 10 s.
-local SELFTEST = { hide_at = 0.0 }
-
-local function st_num(v: any): boolean
-    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+local function finish_scoring_setup()
+    if CFG.scoring_setup_menu ~= nil and UI.is_open(CFG.scoring_setup_menu) then
+        UI.unfocus(CFG.scoring_setup_menu)
+    end
 end
+CFG.scoring_setup_menu = UI.menu("Drift scoring", {
+    UI.info("Drift scoring & HUD",
+        "Turn on drift scoring, the speedometer, the drift combo card (full HUD), tyre temperatures/heat and trick bonuses. Driving assists and drivetrain extras stay exactly as they are. You can change any toggle later in Options.",
+        { id = "sc_setup_intro" }),
+    UI.action("Yes - drift scoring + all drift HUDs ON", function()
+        apply_scoring_choice(true)
+        finish_scoring_setup()
+    end, { id = "sc_setup_yes", badge = "ON", desc = "Scoring, speedometer, drift meter, full drift HUD, tyre heat and trick bonuses ON. Assists unchanged." }),
+    UI.action("No - keep scoring and HUDs off", function()
+        apply_scoring_choice(false)
+        finish_scoring_setup()
+    end, { id = "sc_setup_no", badge = "OFF", desc = "No drift scoring, score cards, speedometer, tyre heat or trick bonuses. Assists unchanged." }),
+})
 
+-- Self-test (implementation lives in lib/drift/selftest.luau to keep this file
+-- under VISE's 262,144-byte per-file limit).
+local SelfTest: any = require("@/drift/selftest")
 run_self_test_fn = function()
-    local passed, failed, skipped = 0, 0, 0
-    local lines: { string } = {}
-    local dm = CFG.diag_menu
-    local function row(key: string, name: string, ok: boolean?, detail: string)
-        -- ok = true PASS, false FAIL, nil SKIP (needed a vehicle)
-        local status = "SKIP"
-        if ok == true then
-            status = "PASS"
-            passed += 1
-        elseif ok == false then
-            status = "FAIL"
-            failed += 1
-        else
-            skipped += 1
-        end
-        if dm ~= nil then
-            local r = dm:get(key)
-            if r ~= nil then
-                r.text = status
-                r.desc = detail
-            end
-        end
-        lines[#lines + 1] = status .. " " .. name .. ": " .. detail
-    end
-
-    local veh = get_current_vehicle()
-    local h = if veh ~= nil then handle_hex(veh) else nil
-    local in_car = veh ~= nil and h ~= nil
-
-    -- Core plugin (ping)
-    local core = core_call("ping", {})
-    local core_ok = core ~= nil and core.ok == 1
-    local core_ver = if core_ok and core.v ~= nil then tostring(core.v) else ""
-    if core_ok then
-        row("diag_core", "Core plugin", true, "Driftify Core v" .. core_ver .. " answered ping")
-    else
-        row("diag_core", "Core plugin", false, "no answer from driftify-core.asi (missing, not loaded or ABI mismatch)")
-    end
-
-    -- Handling read: every field Driftify writes must resolve on this car
-    if not core_ok then
-        row("diag_read", "Handling read", false, "core plugin offline")
-    elseif not in_car then
-        row("diag_read", "Handling read", nil, "not in a vehicle - get in a car and run again")
-    else
-        local have, missing = 0, {}
-        local vals = CFG.get_handling_many(veh, APPLIED_FIELDS)
-        if vals ~= nil then
-            for _, f in ipairs(APPLIED_FIELDS) do
-                if st_num(vals[f]) then
-                    have += 1
-                else
-                    missing[#missing + 1] = f
-                end
-            end
-        else
-            for _, f in ipairs(APPLIED_FIELDS) do
-                if st_num(get_handling(veh, f)) then
-                    have += 1
-                else
-                    missing[#missing + 1] = f
-                end
-            end
-        end
-        local detail = string.format("read %d/%d handling fields", have, #APPLIED_FIELDS)
-        if #missing > 0 then
-            detail = detail .. " (missing: " .. table.concat(missing, ", ") .. ")"
-        end
-        row("diag_read", "Handling read", have == #APPLIED_FIELDS, detail)
-    end
-
-    -- Handling write: same-value write through set and set_many, then read back
-    if not core_ok then
-        row("diag_write", "Handling write", false, "core plugin offline")
-    elseif not in_car then
-        row("diag_write", "Handling write", nil, "not in a vehicle")
-    else
-        local bf = get_handling(veh, "fBrakeForce")
-        if not st_num(bf) then
-            row("diag_write", "Handling write", false, "fBrakeForce could not be read")
-        else
-            local tol = math.abs(bf) * 1e-3 + 1e-4
-            local ok_set = set_handling(veh, "fBrakeForce", bf)
-            local after = get_handling(veh, "fBrakeForce")
-            local ok_one = ok_set and st_num(after) and math.abs(after - bf) <= tol
-            local many = CFG.set_handling_many(veh, { "fBrakeForce" }, { fBrakeForce = bf })
-            local ok_many = many ~= nil and st_num(many.fBrakeForce) and math.abs(many.fBrakeForce - bf) <= tol
-            local detail = string.format("fBrakeForce %.3f write/read-back: set %s, set_many %s",
-                bf, if ok_one then "ok" else "FAILED", if ok_many then "ok" else "FAILED")
-            row("diag_write", "Handling write", ok_one and ok_many, detail)
-        end
-    end
-
-    -- Suspension: the four per-axle fields must read back
-    if not core_ok then
-        row("diag_susp", "Suspension", false, "core plugin offline")
-    elseif not in_car then
-        row("diag_susp", "Suspension", nil, "not in a vehicle")
-    else
-        local sf = { "fSuspensionCompDamp", "fSuspensionReboundDamp", "fSuspensionRaise", "fAntiRollBarForce" }
-        local sv = CFG.get_handling_many(veh, sf)
-        local n = 0
-        if sv ~= nil then
-            for _, f in ipairs(sf) do
-                if st_num(sv[f]) then
-                    n += 1
-                end
-            end
-        end
-        local detail = string.format("%d/%d suspension fields readable", n, #sf)
-        if sv ~= nil and st_num(sv.fSuspensionCompDamp) then
-            detail = detail .. string.format(" (damp %.2f, rebound %.2f, raise %.3f, anti-roll %.2f)",
-                sv.fSuspensionCompDamp, tonumber(sv.fSuspensionReboundDamp) or -1.0,
-                tonumber(sv.fSuspensionRaise) or 0.0, tonumber(sv.fAntiRollBarForce) or -1.0)
-        end
-        row("diag_susp", "Suspension", n == #sf, detail)
-    end
-
-    -- Drivetrain layout RPC (re-applies the car's current mode: no change)
-    if not core_ok then
-        row("diag_drive", "Drivetrain", false, "core plugin offline")
-    elseif not in_car then
-        row("diag_drive", "Drivetrain", nil, "not in a vehicle")
-    else
-        local bias = if CFG.cur_mkey ~= nil then CFG.drive_layouts[CFG.cur_mkey] else nil
-        local mode = if bias ~= nil then CFG.drive_layout_mode(bias) else 0
-        local res = core_call("drive_layout", { h = h, m = mode })
-        local ok_res = res ~= nil and res.ok == 1
-        local ok_drive = ok_res and (mode == 0 or (res.m == mode and res.a == 1))
-        local detail = "no answer"
-        if ok_res then
-            detail = string.format("mode %d -> echo %s applied=%s wheels driven=%s/%s",
-                mode, tostring(res.m), tostring(res.a), tostring(res.d), tostring(res.n))
-        end
-        row("diag_drive", "Drivetrain", ok_drive, detail)
-    end
-
-    -- Gearbox telemetry (gear + gear count)
-    if not core_ok then
-        row("diag_gear", "Gearbox", false, "core plugin offline")
-    elseif not in_car then
-        row("diag_gear", "Gearbox", nil, "not in a vehicle")
-    else
-        local gres = core_call("gear", { h = h })
-        local g_ok = gres ~= nil and gres.ok == 1 and st_num(gres.g) and st_num(gres.c) and gres.c > 0
-        local detail = "no answer"
-        if gres ~= nil and gres.ok == 1 then
-            detail = string.format("gear %s of %s", tostring(gres.g), tostring(gres.c))
-        end
-        row("diag_gear", "Gearbox", g_ok, detail)
-    end
-
-    -- Kerosene state RPC (informational; must answer)
-    local kres = core_call("kero", {})
-    local k_ok = kres ~= nil and kres.ok == 1
-    local k_detail = "no answer"
-    if k_ok then
-        k_detail = string.format("installed=%s active=%s", tostring(kres.p == 1), tostring(kres.e == 1))
-    end
-    row("diag_kero", "Kerosene", k_ok, k_detail)
-
-    -- Game natives used by scoring and input
-    local pad_ok = false
-    local okp, pv = pcall(vise.native.call, "PAD::GET_CONTROL_NORMAL", "i32,u32->f32", 0, vise.joaat("INPUT_VEH_ACCELERATE"))
-    pad_ok = okp and st_num(pv)
-    local ent_ok, ent_detail = true, "no vehicle"
-    if veh ~= nil then
-        local okv, vx, vy, vz = pcall(vise.native.call, "ENTITY::GET_ENTITY_VELOCITY", "h,i32->v3", veh, -1)
-        local okf, fx, fy = pcall(vise.native.call, "ENTITY::GET_ENTITY_FORWARD_VECTOR", "h->v3", veh)
-        ent_ok = okv and st_num(vx) and st_num(vy) and st_num(vz) and okf and st_num(fx) and st_num(fy)
-        ent_detail = if ent_ok then "entity velocity/forward ok" else "entity velocity/forward FAILED"
-    end
-    row("diag_native", "Game natives", pad_ok and ent_ok,
-        "PAD " .. (if pad_ok then "ok" else "FAILED") .. ", " .. ent_detail)
-
-    -- Storage round-trip
-    local st_ok = false
-    local ok_st, st_val = pcall(function()
-        vise.storage.set("driftify_selftest_v1", { ok = 1, t = clock })
-        return vise.storage.get("driftify_selftest_v1")
-    end)
-    st_ok = ok_st and type(st_val) == "table" and st_val.ok == 1
-    row("diag_storage", "Storage", st_ok, if st_ok then "vise.storage write/read round-trip ok" else "vise.storage round-trip FAILED")
-
-    -- Modules loaded with their key functions
-    local mods = {
-        { "scoring", SC, "sample" }, { "throttle", Throttle, "update" }, { "heat", Heat, "step" },
-        { "kick", Kick, "update" }, { "coast", Coast, "sync" }, { "teleport", Teleport, "tick" },
-        { "gearbox", Gearbox, "update" }, { "leaderboard", LB, "tick" }, { "profile", Profile, "build" },
-        { "drive", Drive, "apply" }, { "susp", Susp, "plan" }, { "steer", Steer, "apply" },
-        { "hud", Hud, "sync" }, { "d2d_ui", UI, "tick" },
-    }
-    local miss_mod: { string } = {}
-    for _, m in ipairs(mods) do
-        if not (type(m[2]) == "table" and type(m[2][m[3]]) == "function") then
-            miss_mod[#miss_mod + 1] = m[1]
-        end
-    end
-    row("diag_modules", "Modules", #miss_mod == 0,
-        if #miss_mod == 0 then string.format("%d modules loaded", #mods) else "missing: " .. table.concat(miss_mod, ", "))
-
-    -- In-game Mod Shop parts
-    local ms = (vise :: any).modshop
-    if type(ms) == "table" and type(ms.is_available) == "function" and type(ms.list_registered) == "function" then
-        local ok_av, av = pcall(ms.is_available)
-        local ok_ls, lst = pcall(ms.list_registered)
-        local n_reg, n_inst = 0, 0
-        local avail = ok_av and av == true
-        if ok_ls and type(lst) == "table" then
-            for _, p in ipairs(lst) do
-                if type(p) == "table" and type(p.id) == "string" and string.find(p.id, "driftify", 1, true) ~= nil then
-                    n_reg += 1
-                    if p.installed == true then
-                        n_inst += 1
-                    end
-                end
-            end
-        end
-        row("diag_modshop", "Mod Shop", avail and n_inst >= 42,
-            string.format("available=%s, Driftify parts installed %d/%d (registration only; the in-game Mod Shop page is a known issue)", tostring(avail), n_inst, n_reg))
-    else
-        row("diag_modshop", "Mod Shop", false, "modshop API not available")
-    end
-
-    -- Leaderboard client + plugin lb RPC
-    local lb_ok = type(LB) == "table" and type(LB.tick) == "function" and type(LB.scoring_locked) == "function"
-    local lres = core_call("lb_id", {})
-    local id_ok = lres ~= nil and lres.ok == 1 and type(lres.pid) == "string" and #lres.pid > 2
-    local lb_detail = "lb_id RPC did not answer"
-    if not lb_ok then
-        lb_detail = "leaderboard client incomplete"
-    elseif id_ok then
-        lb_detail = "client loaded, lb_id RPC ok (live status: Club tab)"
-    end
-    row("diag_lb", "Leaderboard", lb_ok and id_ok, lb_detail)
-
-    -- Scoring module: standard config + multiplier math
-    local sc_ok = type(SC) == "table" and type(SC.cfg) == "table" and type(SC.defaults) == "table"
-        and type(SC.sample) == "function" and type(SC.trick) == "function" and type(SC.fail_combo) == "function"
-        and type(SC.mult_of) == "function" and type(SC.reset_tricks) == "function"
-    if sc_ok then
-        local n_def = 0
-        for _ in pairs(SC.defaults) do
-            n_def += 1
-        end
-        local math_ok = math.abs(SC.mult_of(0.0) - 1.0) < 1e-6
-            and math.abs(SC.mult_of(45.0) - 2.5) < 1e-6 and math.abs(SC.mult_of(500.0) - 5.0) < 1e-6
-            and st_num(SC.cfg.spin_tol) and st_num(SC.cfg.transition_bonus) and st_num(SC.cfg.crash_speed_drop)
-        local detail = string.format("%d standard tunables, mult_of %s, spin_tol=%s, transition=%s, crash delta=%s",
-            n_def, if math_ok then "ok" else "FAILED", tostring(SC.cfg.spin_tol), tostring(SC.cfg.transition_bonus), tostring(SC.cfg.crash_speed_drop))
-        row("diag_score", "Scoring", math_ok and n_def >= 20, detail)
-    else
-        row("diag_score", "Scoring", false, "scoring module incomplete")
-    end
-
-    local total = passed + failed
-    local summary = string.format("%d/%d passed", passed, total)
-    if skipped > 0 then
-        summary = summary .. string.format(" (%d skipped)", skipped)
-    end
-    if dm ~= nil then
-        local r_last = dm:get("diag_last")
-        if r_last ~= nil then
-            r_last.text = summary
-            r_last.desc = if failed == 0 then "All checks passed." else string.format("%d check(s) failed - select a FAIL row to read its detail.", failed)
-        end
-        local r_run = dm:get("diag_run")
-        if r_run ~= nil then
-            r_run.badge = (if failed == 0 then "OK " else "FAIL ") .. passed .. "/" .. total
-        end
-    end
-    for _, ln in ipairs(lines) do
-        vise.log("[driftify] SELFTEST " .. ln)
-    end
-    vise.log(string.format("[driftify] SELFTEST %s failed=%d skipped=%d", summary, failed, skipped))
-    set_status("Self-test: " .. summary)
-    -- Top-centre notice card (visible after the menu is closed) for 10 s.
-    if not HUD.boot.active then
-        HUD.notice_visible = true
-        HUD.notice_title = "SELF-TEST"
-        HUD.notice_value = summary
-        if failed == 0 then
-            HUD.notice_l1 = "All checks passed"
-        else
-            HUD.notice_l1 = string.format("%d check(s) failed - see Options > Diagnostics", failed)
-        end
-        HUD.notice_l2 = string.format("Core %s  |  %d checks", if core_ok then "v" .. core_ver else "offline", total + skipped)
-        HUD.notice_tone = if failed == 0 then "ok" else "warn"
-        HUD.notice_progress = -1.0
-        HUD.dirty = true
-        SELFTEST.hide_at = clock + 10.0
-    end
-    return passed, failed, skipped
+    return SelfTest.run({
+        CFG = CFG, APPLIED_FIELDS = APPLIED_FIELDS, SC = SC, Throttle = Throttle,
+        Heat = Heat, Kick = Kick, Coast = Coast, Teleport = Teleport, Gearbox = Gearbox,
+        LB = LB, Profile = Profile, Drive = Drive, Susp = Susp, Steer = Steer,
+        Hud = Hud, UI = UI, HUD = HUD, vise = vise, clock = clock,
+        get_current_vehicle = get_current_vehicle, handle_hex = handle_hex,
+        core_call = core_call, get_handling = get_handling, set_handling = set_handling,
+        set_status = set_status,
+    })
 end
 
 disable_all_fn = function()
@@ -5342,8 +5153,8 @@ disable_all_fn = function()
     CFG.thr_assist = 0
     CFG.thr_ebrake = 0
     CFG.nose_guard = 0
-    SC.cfg.tricks_enabled = false
-    save_scoring()
+    -- Scoring is off above, which already hides all score cards and tricks;
+    -- keep the user's Trick bonuses preference so re-enabling scoring restores it.
     sync_scoring_ui()
     Heat.set_enabled(false)
     HUD.dirty = true
@@ -5414,6 +5225,7 @@ page = UI.page({
     },
     on_open = function()
         confirm_clear()
+        CFG.sync_options_ui()
         -- Refresh the cached wallet once per menu open (VISE::_ADD_CASH is a
         -- slow native); purchases then check/charge from the cache.
         if vise.native.available() then
@@ -5428,6 +5240,8 @@ page = UI.page({
         Teleport.on_open()
         if not LB.decided then
             UI.toggle_open(CFG.lb_setup_menu)
+        elseif not CFG.scoring_setup_decided then
+            UI.toggle_open(CFG.scoring_setup_menu)
         end
         if veh ~= nil then
             if page.tab == nil or page.tab == 3 then
@@ -5533,7 +5347,7 @@ HUD.boot = {
     update = nil,
     update_pending = false,
     update_shown = false,
-    version = "0.6.0",
+    version = "0.6.2",
     facts = {
         core_ok = false, core_ver = "",
         lab_ok = 0, lab_fail = 0,
@@ -5765,7 +5579,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded v0.6.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.6.2 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms_parts = 0
         local ms_ready = false
@@ -6387,8 +6201,8 @@ vise.on_tick(function(dt: number)
 
     HUD.tick_boot(dt, is_open)
     -- Self-test notice card auto-hide (only if the boot/update notice does not own it).
-    if SELFTEST.hide_at > 0.0 and clock >= SELFTEST.hide_at then
-        SELFTEST.hide_at = 0.0
+    if SelfTest.hide_at > 0.0 and clock >= SelfTest.hide_at then
+        SelfTest.hide_at = 0.0
         if (not HUD.boot.active) and HUD.notice_visible and HUD.notice_title == "SELF-TEST" then
             HUD.notice_visible = false
             HUD.dirty = true

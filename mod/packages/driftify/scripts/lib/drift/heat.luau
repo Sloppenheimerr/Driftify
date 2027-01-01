@@ -21,7 +21,7 @@ local FRONT = { "fTyreFrictionFront", "fTyreGripFrontPeak", "fTyreGripFrontSlide
 local REAR = { "fTyreFrictionRear", "fTyreGripRearPeak", "fTyreGripRearSlide", "fTyreGripRearCurve" }
 local ALL = { FRONT[1], FRONT[2], FRONT[3], FRONT[4], REAR[1], REAR[2], REAR[3], REAR[4] }
 
-H.enabled = false -- optional realism model: enable in Options > Tyre heat model
+H.enabled = true -- ON by default; toggle in Options > Tyre heat model
 H.T = { COLD, COLD, COLD, COLD }
 H.vkey = nil :: string?
 H.resend = true
