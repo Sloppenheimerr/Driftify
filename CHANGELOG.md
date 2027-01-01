@@ -1,11 +1,38 @@
 # Driftify — Changelog
 
 All notable changes to **Driftify** (GTA VI 1.0.2.1, stock VISE 1.2.x).
-Official mod version: **0.5.0**.
+Official mod version: **0.5.1**.
 
-**v0.5.0 lists ONLY the differences from v0.4** (the previous release).
-Older history up to and including v0.4 is kept below and in
+**v0.5.1 lists ONLY the installer change from v0.5.0.**
+Older history up to and including v0.5.0 is kept below and in
 `CHANGELOG-full-history.md` in the source tree.
+
+---
+
+## 2026-12-31 - v0.5.1
+
+### Changed
+
+- **Interactive installer (`Install-Driftify.bat` / `.ps1`):**
+  - Auto-detects **Vodka Continued** and **LarpMoreBetter (LMB, v0.9.x root
+    and legacy `bin`)**, resolves each to its VISE root, and lists runner,
+    path and detected VISE version.
+  - Shows a menu instead of silently installing into every detected runner:
+    a target number installs only there; **[F] Find another folder...** opens
+    a folder picker (with typed-path fallback) for an unrecognized runner and
+    accepts the runner folder or a direct VISE subfolder such as `bin`;
+    **[A]** installs to all detected runners; **[Q]** quits. With no detected
+    runner it goes straight to the Find Folder prompt.
+  - **NOTE shown at the start of the installer (and in its header): VISE must
+    already be installed in the selected folder** (`vise_core.dll` and
+    `plugins\vise-luau.asi` are required; Driftify only copies
+    `packages\driftify\` and never installs or bundles VISE). Invalid or
+    outdated VISE folders are explained and refused unless the user confirms
+    or passes `-Force`.
+  - Keeps non-interactive `-TargetDir <vise-root>`, `-NoVodka`, `-NoLmb`,
+    `-Force`; adds `-All`. `Install-Driftify.bat` now launches PowerShell with
+    `-STA` so the folder picker works reliably. Existing backup, legacy
+    flat-file cleanup and package copy behavior is unchanged.
 
 ---
 

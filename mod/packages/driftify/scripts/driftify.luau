@@ -1,5 +1,5 @@
 --!strict
--- driftify.luau v0.5.0 (VISE / GTA VI 1.0.2.1)
+-- driftify.luau v0.5.1 (VISE / GTA VI 1.0.2.1)
 -- Per-car tiered Drift & Handling upgrades, Direct2D side-menu GUI, live car
 -- stats, editable prices, and debug probes.
 --
@@ -5920,7 +5920,7 @@ HUD.boot = {
     update = nil,
     update_pending = false,
     update_shown = false,
-    version = "0.5.0",
+    version = "0.5.1",
     facts = {
         core_ok = false, core_ver = "",
         lab_ok = 0, lab_fail = 0,
@@ -6152,7 +6152,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded v0.5.0 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.5.1 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms_parts = 0
         local ms_ready = false

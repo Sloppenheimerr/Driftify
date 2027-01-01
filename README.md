@@ -3,7 +3,7 @@
 Discord: PimpinOverSimpin
 
 Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
-(Vodka Continued / LMB - LarpMoreBetter). Version **0.5.0**.
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.5.1**.
 
 Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small
 native helper plugin (`driftify-core.asi`). It does **not** patch
@@ -11,6 +11,10 @@ native helper plugin (`driftify-core.asi`). It does **not** patch
 script's synchronous `driftify:rpc` host events.
 
 ---
+
+## What's new in 0.5.1 - Interactive installer
+
+- **Installer menu + Find Folder (`Install-Driftify.bat` / `.ps1`):** auto-detects **Vodka Continued** and **LarpMoreBetter (LMB)** (v0.9.x root and legacy `bin`) and lists each with its VISE version instead of installing everywhere silently. Pick a numbered target to install only there, use **[F] Find another folder...** for an unrecognized runner (folder picker with typed-path fallback; also checks direct subfolders such as `bin`), **[A]** to install to all detected runners or **[Q]** to quit. **VISE must already be installed in the chosen folder** (`vise_core.dll` and `plugins\vise-luau.asi`); Driftify only adds `packages\driftify\`. Non-interactive `-TargetDir <vise-root>` and `-All` switches skip the menu.
 
 ## What's new in 0.5.0 (changes since v0.4.0) - Drift features
 
@@ -46,7 +50,7 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 | `tools\build_release.ps1` | Builds the release share package `dist\Driftify-Mod.zip` (attached to GitHub releases) |
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
-| `CHANGELOG.md` | v0.5.0 lists only the differences from v0.4; older history follows below |
+| `CHANGELOG.md` | v0.5.1 lists the installer change; v0.5.0 lists the differences from v0.4; older history follows below |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
 
 The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
@@ -76,9 +80,16 @@ package`) and a loose `plugins\driftify-core.asi` is loaded twice.
 | LMB v0.9.x (current) | `%LOCALAPPDATA%\larp-more-better` | `%LOCALAPPDATA%\larp-more-better\packages\driftify\` |
 | LMB v0.8.x and older | `%LOCALAPPDATA%\larp-more-better\bin` | `%LOCALAPPDATA%\larp-more-better\bin\packages\driftify\` |
 
-**Easiest:** extract the zip and run `Install-Driftify.bat` (it finds the VISE
-root itself, installs into `packages\driftify\` and moves any loose Driftify
-files to a `_driftify_backup_<time>` folder).
+**Easiest:** extract the zip and run `Install-Driftify.bat`. **VISE must
+already be installed in the folder you choose** (it needs `vise_core.dll` and
+`plugins\vise-luau.asi`; Driftify does not install VISE). The installer detects
+Vodka Continued and LarpMoreBetter (LMB), shows them with their VISE version and
+lets you pick one target. Use **[F] Find another folder...** for an unrecognized
+runner (it accepts the runner folder or its direct VISE subfolder such as
+`bin`), **[A]** to install to all detected runners, or **[Q]** to quit. It copies
+`packages\driftify\` and moves any loose Driftify files to a
+`_driftify_backup_<time>` folder. For scripts: `-TargetDir <vise-root>` skips the
+menu, and `-All` installs to every detected runner.
 
 **Manual:** copy the zip's `files\packages\driftify\` folder into
 `<VISE root>\packages\driftify\`. The folder must contain:
@@ -107,9 +118,9 @@ packages\driftify\
   scripts\lib\drift\teleport.luau
 ```
 
-VISE 1.2.x must already be installed (LMB: Install VISE on the launcher).
-Restart the game, wait for VISE to load, then press F5 (or LB + D-Pad Right) to
-open Driftify.
+**VISE 1.2.x must already be installed** in the target folder (LMB: Install VISE
+on the launcher). Restart the game, wait for VISE to load, then press F5 (or
+LB + D-Pad Right) to open Driftify.
 
 ---
 
@@ -420,7 +431,7 @@ powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
 ```
 
 The release zip is attached as the `Driftify-Mod.zip` asset of the named GitHub
-release (`v0.5` for version 0.5.0).
+release (`v0.5.1` for version 0.5.1).
 
 ---
 
@@ -438,7 +449,7 @@ release (`v0.5` for version 0.5.0).
 - **Release versions drive the update notice:** bump `version` in
   `mod\packages\driftify\vise.mod.json` when publishing a release. The script
   sends that version with the `update_check` RPC; the latest non-prerelease
-  GitHub release tag (for example `v0.5.0`) is compared numerically against it.
+  GitHub release tag (for example `v0.5.1`) is compared numerically against it.
   The `unstable` rolling pre-release is ignored so unstable users are not
   nagged. For local testing, set `DRIFTIFY_UPDATE_URL` to an `http(s)` URL that
   returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) â€” this
