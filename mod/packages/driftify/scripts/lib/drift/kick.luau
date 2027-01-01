@@ -19,7 +19,7 @@ local K: any = {}
 
 local KEY = "driftify_kick_v1"
 local KICK_TIME = 0.55
-local KICK_GAIN = 0.75
+local KICK_GAIN = 1.0
 local KICK_COOLDOWN = 1.0
 local LOCK_TIME = 0.28
 local LOCK_COOLDOWN = 0.5
@@ -57,6 +57,9 @@ K.lock_until = -99.0
 K.lock_next = -99.0
 K.lock_veh = nil :: any
 K.veh = nil :: any
+-- Optional hooks set by driftify.luau: on-screen popup / status feedback.
+K.on_kick = nil :: any
+K.on_lock = nil :: any
 
 local function load()
     local vs: any = (vise :: any)
@@ -194,6 +197,9 @@ K.on_downshift = function(veh: any, speed: number, from_g: number?, to_g: number
         K.lock_next = K.clock + LOCK_TIME + LOCK_COOLDOWN
         vise.log(string.format("[driftify] SHIFT LOCK %s->%s speed=%.1f",
             tostring(from_g), tostring(to_g), speed))
+        if type(K.on_lock) == "function" then
+            pcall(K.on_lock)
+        end
         return true
     end
     return false
@@ -223,6 +229,9 @@ K.update = function(veh: any, clock: number, menu_open: boolean)
         K.kick_at = clock
         K.kick_next = clock + KICK_COOLDOWN
         vise.log(string.format("[driftify] CLUTCH KICK key=%s", tostring(K.key)))
+        if type(K.on_kick) == "function" then
+            pcall(K.on_kick)
+        end
     end
 end
 

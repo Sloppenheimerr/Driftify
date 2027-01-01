@@ -57,7 +57,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.8";
+constexpr const char* kPluginVersion = "0.3.9";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -433,7 +433,8 @@ bool guarded_memcpy(MemcpyArgs* args) noexcept
 
 bool read_bytes(uintptr_t addr, void* dst, std::size_t size) noexcept
 {
-    if (addr < kMinValidPtr || dst == nullptr || size == 0u ||
+    if (addr < kMinValidPtr || addr >= static_cast<uintptr_t>(0x0000800000000000ull) ||
+        dst == nullptr || size == 0u ||
         addr > (std::numeric_limits<uintptr_t>::max)() - size)
         return false;
     MemcpyArgs args{dst, reinterpret_cast<const void*>(addr), size};
@@ -442,7 +443,8 @@ bool read_bytes(uintptr_t addr, void* dst, std::size_t size) noexcept
 
 bool write_bytes(uintptr_t addr, const void* src, std::size_t size) noexcept
 {
-    if (addr < kMinValidPtr || src == nullptr || size == 0u ||
+    if (addr < kMinValidPtr || addr >= static_cast<uintptr_t>(0x0000800000000000ull) ||
+        src == nullptr || size == 0u ||
         addr > (std::numeric_limits<uintptr_t>::max)() - size)
         return false;
     MemcpyArgs args{reinterpret_cast<void*>(addr), src, size};
@@ -2689,6 +2691,9 @@ void reset_leaderboard() noexcept
 // RPC operations.
 // ---------------------------------------------------------------------------
 
+char g_last_rpc_op[32] = {0};
+std::atomic<uint32_t> g_rpc_count{0u};
+
 void handle_rpc(std::string_view payload_view) noexcept
 {
     try {
@@ -2703,6 +2708,8 @@ void handle_rpc(std::string_view payload_view) noexcept
             respond_id_ok(id, false);
             return;
         }
+        std::snprintf(g_last_rpc_op, sizeof(g_last_rpc_op), "%.24s", op.c_str());
+        g_rpc_count.fetch_add(1u, std::memory_order_relaxed);
         char out[2048]{}; // get_many/set_many accept up to 48 hashes (was 32/1024)
 
         if (op == "now") {
@@ -3349,13 +3356,21 @@ void handle_rpc(std::string_view payload_view) noexcept
     }
 }
 
-// Copies an event text view with a guarded memcpy: after a Luau hot reload on
-// VISE 1.2.5 an event payload view can arrive with an invalid data pointer
-// (seen as -1); never let that reach std::string/memcpy unguarded.
+// Plausible user-mode pointer: on Windows x64 user addresses stay below
+// 0x0000800000000000; sentinel values such as -1 (0xFFFFFFFFFFFFFFFF) are not.
+inline bool plausible_user_ptr(const void* p) noexcept
+{
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+    return a >= kMinValidPtr && a < static_cast<uintptr_t>(0x0000800000000000ull);
+}
+
+// Copies an event text view with a guarded memcpy: VISE 1.2.5 can deliver an
+// event view with an invalid data pointer (seen as -1); never let that reach
+// std::string/memcpy unguarded (and skip the AV so VISE does not log it).
 bool copy_text_view(vise_str_view_t v, std::string& out, std::size_t max_len) noexcept
 {
     if (v.data == nullptr || v.len == 0u || v.len > max_len ||
-        reinterpret_cast<uintptr_t>(v.data) < kMinValidPtr) {
+        !plausible_user_ptr(v.data)) {
         return false;
     }
     try {
@@ -3373,8 +3388,7 @@ bool copy_text_view(vise_str_view_t v, std::string& out, std::size_t max_len) no
 
 bool view_matches(vise_str_view_t v, const char* text, std::size_t len) noexcept
 {
-    if (v.data == nullptr || v.len != len || len > 64u ||
-        reinterpret_cast<uintptr_t>(v.data) < kMinValidPtr) {
+    if (v.data == nullptr || v.len != len || len > 64u || !plausible_user_ptr(v.data)) {
         return false;
     }
     char buf[64]{};
@@ -3443,6 +3457,56 @@ void overlay_log_callback(const char* text) noexcept
         log_line(VISE_LOG_INFO, text);
 }
 
+// ---------------------------------------------------------------------------
+// Crash-site diagnostics: a vectored exception handler that logs the faulting
+// instruction (module-relative) and any return addresses still on the stack
+// that fall inside this module, plus the last RPC op handled. Used to locate
+// an access violation that VISE logs as "unhandled exception ... [stage: ...]".
+// ---------------------------------------------------------------------------
+uintptr_t g_self_base = 0u;
+PVOID g_crash_veh = nullptr;
+std::atomic<int> g_crash_logs{0};
+
+LONG CALLBACK crash_veh_log(PEXCEPTION_POINTERS info) noexcept
+{
+    if (!info || !info->ExceptionRecord || !info->ContextRecord)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code != 0xC0000005u && code != 0xC0000006u && code != 0xC0000409u)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t rip = reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    if (g_self_base == 0u || rip < g_self_base || rip >= g_self_base + 0x200000u)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const int n_log = g_crash_logs.fetch_add(1, std::memory_order_relaxed);
+    if (n_log >= 32)
+        return EXCEPTION_CONTINUE_SEARCH;
+    char msg[1024]{};
+    int n = std::snprintf(msg, sizeof(msg),
+                          "driftify-core CRASH code=0x%lX rip=+0x%llX fault=0x%llX last_rpc=%s#%u stack:",
+                          static_cast<unsigned long>(code),
+                          static_cast<unsigned long long>(rip - g_self_base),
+                          static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]),
+                          g_last_rpc_op, g_rpc_count.load(std::memory_order_relaxed));
+    const uintptr_t sp = static_cast<uintptr_t>(info->ContextRecord->Rsp);
+    int shown = 0;
+    for (int i = 0; i < 160 && shown < 14 && n > 0 && n < static_cast<int>(sizeof(msg)) - 32; ++i) {
+        uintptr_t v = 0u;
+        MemcpyArgs a{&v, reinterpret_cast<const void*>(sp + static_cast<uintptr_t>(i) * 8u), sizeof(v)};
+        if (!guarded_memcpy(&a))
+            break;
+        if (v >= g_self_base + 0x1000u && v < g_self_base + 0x200000u) {
+            n += std::snprintf(msg + n, sizeof(msg) - static_cast<std::size_t>(n),
+                               " +0x%llX", static_cast<unsigned long long>(v - g_self_base));
+            ++shown;
+        }
+    }
+    if (g_state.host && g_state.host->log) {
+        g_state.host->log(g_state.host->ctx, VISE_LOG_ERROR,
+                          vise_str_view_t{msg, std::char_traits<char>::length(msg)});
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 } // namespace
 
 VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
@@ -3462,6 +3526,18 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
     g_state.host = host;
     g_state.faulted.store(false, std::memory_order_release);
     driftify::overlay::g_log_cb = &overlay_log_callback;
+    {
+        HMODULE self_mod = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                   GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(&crash_veh_log), &self_mod) &&
+            self_mod != nullptr) {
+            g_self_base = reinterpret_cast<uintptr_t>(self_mod);
+        }
+        if (g_self_base != 0u && g_crash_veh == nullptr) {
+            g_crash_veh = AddVectoredExceptionHandler(1, &crash_veh_log);
+        }
+    }
 
     info->size = sizeof(*info);
     info->abi_major = VISE_ABI_MAJOR;
@@ -3527,6 +3603,10 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     driftify::overlay::HudOverlay::Instance().Stop();
     stop_update_check();
     stop_leaderboard();
+    if (g_crash_veh != nullptr) {
+        RemoveVectoredExceptionHandler(g_crash_veh);
+        g_crash_veh = nullptr;
+    }
     host->log(host->ctx, VISE_LOG_INFO, view_of("driftify-core shutdown"));
     g_state.host = nullptr;
     reset_update_check();

@@ -585,6 +585,17 @@ local HUD = {
 -- sandbox has no os.time/os.clock, so confirmations use this clock.)
 local clock = 0.0
 
+-- Clutch Kick / Shift Lock on-screen feedback: the top-centre trick popup is
+-- independent of the drift meter, so the kick is always visible when it fires.
+Kick.on_kick = function()
+    RUN.trick_label = "CLUTCH KICK"
+    RUN.trick_until = clock + 1.1
+end
+Kick.on_lock = function()
+    RUN.trick_label = "SHIFT LOCK"
+    RUN.trick_until = clock + 1.1
+end
+
 local status_text = "Ready"
 local loaded = false
 local arm_id: string? = nil
@@ -2095,7 +2106,7 @@ DRIVE.predict_rpm = function(veh: any, from_g: number, to_g: number, rpm: number
     return nil
 end
 
-DRIVE.inputs = function(): (boolean, boolean)
+DRIVE.inputs_direct = function(): (boolean, boolean)
     local up = false
     local down = false
     local inp = (vise :: any).input
@@ -2124,6 +2135,37 @@ DRIVE.inputs = function(): (boolean, boolean)
         end
     end
     return up, down
+end
+
+-- Latch manual shift taps: the script tick runs every frame (30-60 Hz) but
+-- DRIVE.update polls at 20 Hz and just_pressed() is a one-frame edge, so a
+-- quick tap could fall between two polls (felt as "takes a couple presses").
+-- The tick calls DRIVE.poll_inputs() every frame; DRIVE.inputs() then consumes
+-- the latched press.
+DRIVE.pending_up = false
+DRIVE.pending_down = false
+DRIVE.poll_inputs = function()
+    local up, down = DRIVE.inputs_direct()
+    if up then
+        DRIVE.pending_up = true
+    end
+    if down then
+        DRIVE.pending_down = true
+    end
+end
+DRIVE.clear_inputs = function()
+    DRIVE.pending_up = false
+    DRIVE.pending_down = false
+end
+DRIVE.inputs = function(): (boolean, boolean)
+    local up = DRIVE.pending_up == true
+    local down = DRIVE.pending_down == true
+    DRIVE.pending_up = false
+    DRIVE.pending_down = false
+    if up or down then
+        return up, down
+    end
+    return DRIVE.inputs_direct()
 end
 
 -- Cycles a manual shift binding to the next choice that is not used by the
@@ -2184,9 +2226,11 @@ end
 -- Per-tick controller (only while actually driving, never while the F5 page is open).
 DRIVE.update = function(veh: any, vkey: string, mkey: string)
     if DRIVE.vkey ~= vkey then
+        DRIVE.clear_inputs()
         return
     end
     if not DRIVE.is_enabled() then
+        DRIVE.clear_inputs()
         return
     end
     local mode = DRIVE.mode
@@ -2197,9 +2241,11 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             DRIVE.next_update = clock + 0.25
             DRIVE.get_count(veh)
         end
+        DRIVE.clear_inputs()
         return
     end
     if not DRIVE.core_ok then
+        DRIVE.clear_inputs()
         return
     end
 
@@ -2313,15 +2359,25 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     end
 
     if cur == 0 or speed < DRIVE.reverse_speed then
+        local changed = false
         if DRIVE.last_max ~= 1 or DRIVE.last_min ~= 0 or DRIVE.locked then
             DRIVE.set_range(veh, 1, 0)
             DRIVE.last_max = 1
             DRIVE.last_min = 0
             DRIVE.locked = false
             DRIVE.reassert_at = clock + 0.5
+            changed = true
         end
-        DRIVE.gear = if cur == 0 then 0 else 1
-        DRIVE.last_shift = clock
+        local low_gear = if cur == 0 then 0 else 1
+        if DRIVE.gear ~= low_gear then
+            DRIVE.gear = low_gear
+            changed = true
+        end
+        if changed then
+            -- Only a real launch/reverse transition starts the shift cooldown;
+            -- sitting still must not keep resetting it (that blocked shifts).
+            DRIVE.last_shift = clock
+        end
         return
     end
 
@@ -2345,6 +2401,7 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
     local cooldown = 0.4
 
     if mode == 1 then
+        DRIVE.pending_up = false -- up-shift taps are Manual-only; never carry one over
         -- One-shot Shift Lock: with Shift Lock ON, pressing the manual Shift
         -- Down key drops one gear for 1.0 s (Kick.on_downshift bites the rear
         -- tyres), then Driftify Auto takes over again.
@@ -2374,8 +2431,10 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             DRIVE.last_reason = why or ""
         end
     else
-        -- Manual: player shifts with E/Q or D-pad Up/Down; safety guards keep
-        -- the car from stalling (low RPM) or over-revving without a shift.
+        -- Manual is fully manual: ONLY the player shifts (E / Q or D-pad
+        -- Up / Down). No automatic upshift at the limiter and no automatic
+        -- downshift at low rpm - the car bounces off the limiter if you stay in
+        -- gear, and lugs if you leave it in a high gear (downshift yourself).
         local up, down = DRIVE.inputs()
         if up and want < top and clock - DRIVE.last_shift >= 0.15 then
             want += 1
@@ -2383,16 +2442,6 @@ DRIVE.update = function(veh: any, vkey: string, mkey: string)
             local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
             if pr == nil or pr <= DRIVE.limit_rpm - 400.0 or Kick.force_rev_ok(pr, DRIVE.limit_rpm) then
                 want -= 1
-            end
-        end
-        if rpm > 0 and clock - DRIVE.last_shift >= 0.25 then
-            if want < top and (rpm >= DRIVE.limit_rpm or rpm_plateau) then
-                want += 1
-            elseif want > 1 and rpm <= 1000.0 then
-                local pr = DRIVE.predict_rpm(veh, want, want - 1, rpm)
-                if pr == nil or pr <= DRIVE.limit_rpm - 400.0 then
-                    want -= 1
-                end
             end
         end
     end
@@ -6157,7 +6206,13 @@ vise.on_tick(function(dt: number)
         end
 
         -- Custom drivetrain: only while actually driving (the F5 page blocks input).
+        if is_open then
+            DRIVE.clear_inputs()
+        end
         if not is_open then
+            -- Latch manual shift taps every frame so the 20 Hz DRIVE.update
+            -- below never misses a quick press.
+            DRIVE.poll_inputs()
             if CFG.cur_mkey ~= nil then
                 DRIVE.update(veh, vk, CFG.cur_mkey)
             end
@@ -6261,6 +6316,7 @@ vise.on_tick(function(dt: number)
             Kick.update(veh, clock, is_open)
         end
     else
+        DRIVE.clear_inputs()
         if CUR_VKEY ~= nil then
             leave_vehicle("REVERT")
         end

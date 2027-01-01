@@ -41,8 +41,8 @@ SC.cfg = {
     -- Fail conditions: a crash always fails the combo; a spinout fails it when
     -- the car rotated past spinout_slip and did not recover (slow/stopped below
     -- spinout_speed, or stopped rotating while still deep) for spinout_hold s.
-    spinout_slip = 90.0, spinout_clear = 60.0, spinout_speed = 2.0,
-    spinout_hold = 0.4, spinout_yaw = 25.0,
+    spinout_slip = 90.0, spinout_clear = 60.0, spinout_speed = 3.0,
+    spinout_hold = 0.3, spinout_yaw = 35.0,
     -- Reverse drifting: sliding while travelling backwards in reverse gear is
     -- scored on the slide angle relative to the direction of travel.
     -- Reverse mode engages only after the reverse condition holds this long
@@ -870,10 +870,15 @@ function SC.sample(veh: any, vk: string, clock: number, step: number): any
     -- here; and an active spin episode (signed sweep well past half-way) is
     -- never a spinout since a 360 must pass through deep slip while rotating.
     local pre_combo = S.combo > 0.0 or S.combo_dist > 0.0
+    -- An active spin episode only shields the driver while the car is still
+    -- rotating (e.g. the low-speed roll-back between the halves of a 360) or
+    -- still fast; at low speed with rotation stopped the fail applies at once
+    -- instead of waiting for the spin pause to expire.
+    local yaw_low = math.abs(S.yaw_rate or 0.0) < cfg.spinout_yaw
     local in_spin = S.spin_on and math.abs(S.spin_acc or 0.0) >= 45.0
+        and ((not yaw_low) or hspd >= cfg.spin_min_speed)
     if pre_combo and have_v and not S.rev_mode and S.spun_flag and not in_spin then
-        local stalled = S.raw_slip > cfg.spinout_slip and hspd < cfg.spinout_speed
-            and math.abs(S.yaw_rate or 0.0) < cfg.spinout_yaw
+        local stalled = S.raw_slip > cfg.spinout_slip and hspd < cfg.spinout_speed and yaw_low
         if stalled then
             S.spinout_t += step
             if S.spinout_t >= cfg.spinout_hold then

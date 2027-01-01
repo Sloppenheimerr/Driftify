@@ -333,16 +333,25 @@ function T.update(veh: any, ctx: any)
     -- Write budget: each write re-arms the game's handling-cheat block, so no
     -- write at base power, a 2.5% deadband and at most ~10 small steps/s; big
     -- swings (guard step, lift, re-apply) go through at once (one per tick).
+    -- Clutch Kick overrides the throttle trim / nose-guard cut for its short
+    -- window so the surge is always felt (base x km, up to x2.0 at the press).
+    local kicking = km > 1.0
     local eff = math.clamp(base * mult * km, 0.1, 20.0)
+    if kicking then
+        eff = math.clamp(base * km, 0.1, 20.0)
+    end
     local function do_write()
         if T.write ~= nil and veh ~= nil then
             T.perf_writes += 1
             if T.write(veh, eff) then
                 T.applied = eff
                 T.last_write = T.t
+                if kicking then
+                    vise.log(string.format("[driftify] CLUTCH KICK power=%.2f base=%.2f km=%.2f", eff, base, km))
+                end
                 -- Diagnostic: one line per power write so hitch logs can be
-                -- matched against writes (remove once tuning is done).
-                if T.log_writes ~= false then
+                -- matched against writes (Edit: also with Options > Debug logging).
+                if T.log_writes ~= false or (type(cfg) == "table" and cfg.debug_log == true) then
                     vise.log(string.format("[driftify] THR WRITE t=%.2f power=%.3f thr=%.2f slip=%.0f g=%d",
                         T.t, eff, raw, feat.slip, T.glvl or 1))
                 end

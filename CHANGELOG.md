@@ -95,11 +95,13 @@ Older history up to and including v0.5.1 is kept below and in
     counts as a hard impact. Health drop (8 pts) remains as an extra signal.
     Light scrapes without a real velocity change are ignored.
   - **Spinout:** the car rotated past `spinout_slip` (90 deg) and did not
-    recover - still deep while slow (below `spinout_speed`, 2 m/s) AND no
-    longer rotating (`|yaw| < spinout_yaw`, 25 deg/s) - held for
-    `spinout_hold` (0.4 s). A car that keeps rotating at low speed (the
-    rolling-back hold between the two halves of a 360), an active spin episode
-    and reverse drifts never fail as spinouts.
+    recover - still deep while slow (below `spinout_speed`, 3 m/s) AND no
+    longer rotating (`|yaw| < spinout_yaw`, 35 deg/s) - held for
+    `spinout_hold` (0.3 s). A car that keeps rotating at low speed (the
+    rolling-back hold between the two halves of a 360) and reverse drifts never
+    fail as spinouts; at low speed an active spin episode stops shielding the
+    driver once rotation stops, so a stalled low-speed spin fails right away
+    instead of waiting out the 2 s spin pause.
   - New Scoring sliders: **Crash speed delta**, **Spinout angle**,
     **Spinout speed**, **Spinout hold**.
 - **Debug logging toggle (Options):** gates the detailed WRITE/STOCK field
@@ -189,16 +191,23 @@ Older history up to and including v0.5.1 is kept below and in
 - **Menu / HUD labels:** leaderboard pane added to the `driftify:hud`
   view-model (`hud.luau`); menu wording simplified throughout (Anti-Spin
   Guard, Throttle assist, Drift Coast, etc.).
-- **Plugin 0.3.4 -> 0.3.8:** suspension fix (0.3.5), leaderboard WinHTTP
+- **Plugin 0.3.4 -> 0.3.9:** suspension fix (0.3.5), leaderboard WinHTTP
   worker + line responses + overlay leaderboard pane / NOTICE footer (0.3.6),
   season in leaderboard responses (`season=...`), `lb_poll` / `lb_submit`
   carry it (0.3.7). **0.3.8:** event payloads (`driftify:rpc`, `driftify:ui`,
   `driftify:hud`) are copied with the SEH-guarded memcpy after a pointer/size
   sanity check, so an invalid payload view delivered by the event bus (seen on
-  VISE 1.2.5 after a Luau hot reload, data pointer -1) is dropped and logged
-  (`dropped event ... with an invalid payload view`) instead of crashing inside
+  VISE 1.2.5, data pointer -1) is dropped and logged instead of crashing inside
   memcpy; `core_call` in the script tolerates up to 7 dropped RPCs in a row
-  before disabling the bridge.
+  before disabling the bridge. **0.3.9:** all guarded reads/writes and event
+  view checks reject implausible pointers (below 0x10000 or at/above
+  0x0000800000000000 - Windows user mode never maps the upper half) BEFORE the
+  memcpy, so the sentinel `-1` views VISE 1.2.5 delivers no longer raise a
+  first-chance access violation (VISE logged each one as `unhandled exception
+  ... driftify-core.asi+0x4DFEA ... reading 0xFFFFFFFFFFFFFFFF`, flooding
+  `vise.log` with thousands of lines while Driftify kept working). Also adds
+  a vectored-exception crash logger (faulting RIP, module-relative stack return
+  addresses, last RPC op) installed at plugin init and removed at shutdown.
 - **`kick.luau` / `coast.luau`:** `Kick.set_shift_lock(on)` and
   `Coast.set_all_enabled(on)` helpers for Disable all extras; Drift Coast's
   default enabled flag is persisted.
@@ -244,6 +253,27 @@ Older history up to and including v0.5.1 is kept below and in
   unchanged.
 - **Leaderboard after admin reset:** stale local stats are reset on the
   season bump and outdated clients cannot submit (HTTP 409).
+- **Manual transmission is now fully manual:** removed the "safety" auto
+  upshift at the rev limit and the auto downshift below 1000 rpm that made
+  Manual feel automatic (the car bounces off the limiter or lugs if you leave
+  it in the wrong gear; only E / Q or D-pad Up / Down shift). Shift presses are
+  latched every frame (`DRIVE.poll_inputs`) so the 20 Hz `DRIVE.update` poll no
+  longer misses quick taps (previously it took a couple of presses to
+  upshift), and the low-speed / launch branch no longer resets the 0.15 s
+  shift cooldown on every tick while rolling slowly or stationary.
+- **Clutch Kick works through the assists:** the kick multiplier used to be
+  multiplied into the throttle trim / Anti-Spin Guard cut (so while drifting
+  with the guard at 0.05-0.25x the 1.75x kick was nearly invisible). The kick
+  now overrides the trim for its 0.55 s window (power = base x kick, peak
+  **2.0x**, was 1.75x). Adds a top-centre **CLUTCH KICK** popup (and **SHIFT
+  LOCK**) via the trick popup - independent of the drift meter HUD - plus
+  `CLUTCH KICK power=... base=... km=...` log lines, and `THR WRITE` log lines
+  now also show when Options > Debug logging is ON.
+- **Spinout stricter at low speed:** `spinout_speed` 2 -> 3 m/s, `spinout_yaw`
+  25 -> 35 deg/s, `spinout_hold` 0.4 -> 0.3 s (see Fail conditions).
+- **VISE 1.2.5 first-chance exception log spam (plugin 0.3.9):** the sentinel
+  event views no longer raise access violations, so `vise.log` is no longer
+  flooded with `unhandled exception ... driftify-core.asi+0x4DFEA` lines.
 
 ### Known issues
 
@@ -254,11 +284,13 @@ Older history up to and including v0.5.1 is kept below and in
   Shop" check only verifies that registration, not the shop page UI. Buy
   upgrades from the F5 menu (Drift / Handling tabs); the F6 Tune > Prices tab
   edits prices for the same catalog and wallet.
-- **VISE 1.2.5 after a Luau hot reload:** the event bus can start delivering
-  event payloads with an invalid pointer; plugin 0.3.8 drops those events
-  safely instead of crashing, but the mod's plugin RPCs may stop answering
-  until the game is restarted. Prefer a full game restart after updating
-  scripts or the plugin instead of hot reloading.
+- **VISE 1.2.5 event-bus sentinel pointers:** VISE 1.2.5 delivers some event
+  views with an invalid data pointer (-1). Plugin 0.3.9 rejects those pointers
+  before copying (no exception, no log spam) and 0.3.8+ guarded copies are
+  still the fallback; if a future VISE change breaks the event bridge the
+  mod's plugin RPCs can stop answering until the game is restarted. Prefer a
+  full game restart after updating scripts or the plugin instead of hot
+  reloading.
 - **Existing saves keep their values:** the "all extras OFF / free prices"
   defaults apply to fresh installs/configs; older saves keep their saved
   options and edited prices (Options > Disable all extras; Prices tab > Set

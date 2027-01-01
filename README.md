@@ -47,8 +47,10 @@ car). A tyre heat model (wheel temperatures -> grip) with a TYRES card is availa
 along with a Clutch Kick button and Shift Lock.
 
 **Drivetrain and gearbox.** Per-car Stock Auto / Driftify Auto (smart shifting, drift gear
-control) / Manual with rebindable keys, a RWD/AWD/FWD drivetrain swap that rewires which
-wheels are driven, Reverse Only, and a Kerosene drivetrain hand-off.
+control) / **Manual with rebindable keys (fully manual: only you shift, no auto up/down
+shifts)**, a RWD/AWD/FWD drivetrain swap that rewires which
+wheels are driven, Reverse Only, and a Kerosene drivetrain hand-off. Clutch Kick shows a
+top-centre **CLUTCH KICK** popup when it fires (Shift Lock shows **SHIFT LOCK**).
 
 **Teleport tab.** 7 built-in drift spots, up to 16 custom spots, a saved checkpoint with
 keyboard and controller-combo hotkeys, and the warp logic built in.
@@ -75,7 +77,12 @@ swap, teleport and the menus work out of the box. Existing saves keep their save
   handling read/write, suspension, drivetrain, gearbox, natives, storage, modules,
   Mod Shop registration, leaderboard RPC, scoring) with PASS/FAIL/SKIP rows.
 - **New defaults:** all optional extras spawn OFF; all default prices free ($0).
-- Plugin 0.3.8 (hardened event payload handling), new modules `drift/coast.luau`,
+- **Manual is fully manual** (no auto upshifts at the limiter / downshifts at low rpm),
+  shift presses latched every frame so quick taps always register; **Clutch Kick**
+  overrides the assist trim (peak 2.0x) with a top-centre CLUTCH KICK popup; **spinout**
+  detection is a bit stricter at low speed (3 m/s, 35 deg/s, 0.3 s hold).
+- Plugin **0.3.9** (guard rejects sentinel pointers so VISE 1.2.5 stops logging
+  first-chance exceptions, plus a crash-site logger), new modules `drift/coast.luau`,
   `drift/leaderboard.luau`, `drift/d2d_ui.luau`, and `leaderboard-worker/`.
 - Full list: [CHANGELOG.md](CHANGELOG.md).
 
@@ -322,9 +329,11 @@ LB + D-Pad Right) to open Driftify.
     where the car takes no damage. Health loss (8 pts) is still checked too;
     light scrapes without a real velocity change are ignored.
   - **Spinout:** the car rotated past `spinout_slip` (90 deg) and did not
-    recover: still deep while slow (below 2 m/s) and no longer rotating
-    (`|yaw| < 25 deg/s`) for 0.4 s. A car that keeps rotating at low speed, an
-    active spin and reverse drifts never fail as spinouts.
+    recover: still deep while slow (below 3 m/s) and no longer rotating
+    (`|yaw| < 35 deg/s`) for 0.3 s. A car that keeps rotating at low speed and
+    reverse drifts never fail as spinouts; at low speed an active spin episode
+    stops shielding the driver once rotation stops (fails right away instead of
+    waiting out the 2 s spin pause).
 - **Trick bonuses (into the live combo):** trick bonuses are **speed-scaled**
   (`trick_min_scale` 0.30 at `min_speed`, full at `trick_full_speed` 25 m/s) so
   slow tricks cannot farm full value. **Manji** / transition chains (+150 x
@@ -629,11 +638,13 @@ release (`v0.6.0` for version 0.6.0).
   self-test's "Mod Shop" check only verifies that registration, not the shop
   page UI. Buy upgrades from the F5 menu (Drift / Handling tabs), edit
   prices on the F6 Tune page; same catalog, prices and wallet.
-- **VISE 1.2.5 after a Luau hot reload:** the event bus can start delivering
-  event payloads with an invalid pointer; plugin 0.3.8 drops those events
-  safely (logging `driftify-core: dropped event ...`) instead of crashing, but
-  the mod's plugin RPCs may stop answering until the game is restarted. If you
-  update scripts/plugins, prefer a full game restart over hot reload.
+- **VISE 1.2.5 event-bus sentinel pointers:** VISE 1.2.5 delivers some event
+  views with an invalid data pointer (-1). Plugin 0.3.9 rejects those pointers
+  before copying (no exception, no `unhandled exception` log spam) and the
+  0.3.8 guarded copies remain the fallback; if a future VISE change breaks the
+  event bridge the mod's plugin RPCs may stop answering until the game is
+  restarted. If you update scripts/plugins, prefer a full game restart over
+  hot reload.
 - **Drivetrain swap + same-model cars:** the per-wheel drive weights live in
   drive data shared by cars of the same model, so while a swap is active other
   cars of that model nearby drive the same way; the stock weights/flags are
