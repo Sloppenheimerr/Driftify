@@ -1,37 +1,81 @@
-﻿# Driftify â€” source
+# Driftify - source
 
 Discord: PimpinOverSimpin
 
-Per-car tiered Drift & Handling upgrades for **GTA VI 1.0.2.1** on **stock VISE 1.2.x**
-(Vodka Continued / LMB - LarpMoreBetter). Version **0.5.1**.
+Driftify is a drift and handling mod for **GTA VI 1.0.2.1** running on **stock VISE 1.2.x**
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.6.0**.
 
-Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small
-native helper plugin (`driftify-core.asi`). It does **not** patch
-`vise_core.dll`: the plugin runs on VISE's public C ABI and answers the Luau
-script's synchronous `driftify:rpc` host events.
+It adds per-car upgrade tiers and live handling sliders written straight into the game's
+handling data, and a full drift toolkit around them: a Direct2D side menu (F5) and Tune page
+(F6), drift scoring with tricks, a global leaderboard, teleport spots, a speedometer and
+drift HUD, and optional driving assists.
 
----
+Driftify ships as a one-folder VISE package (`packages\driftify\`) plus a small native helper
+plugin (`driftify-core.asi`). It does **not** patch `vise_core.dll`: the plugin runs on
+VISE's public C ABI and answers the Luau script's synchronous `driftify:rpc` host events.
 
-## What's new in 0.5.1 - Interactive installer + Drift Suspension fix
+## What Driftify does
 
-- **Installer menu + Find Folder (`Install-Driftify.bat` / `.ps1`):** auto-detects **Vodka Continued** and **LarpMoreBetter (LMB)** (v0.9.x root and legacy `bin`) and lists each with its VISE version instead of installing everywhere silently. Pick a numbered target to install only there, use **[F] Find another folder...** for an unrecognized runner (folder picker with typed-path fallback; also checks direct subfolders such as `bin`), **[A]** to install to all detected runners or **[Q]** to quit. **VISE must already be installed in the chosen folder** (`vise_core.dll` and `plugins\vise-luau.asi`); Driftify only adds `packages\driftify\`. Non-interactive `-TargetDir <vise-root>` and `-All` switches skip the menu.
-- **Drift Suspension fixed and re-enabled (plugin 0.3.5):** the BROKEN state is removed. The plugin now resolves the live `SuspensionHandlingData` container (`0xC746F5ED`, `+0x08` array) and its per-axle `SuspensionInfo` blocks (`0xBDAF2DC0`), with a direct-key fallback, and writes damping / ride-height / anti-roll targets to both axle blocks. Drift Suspension is selectable again in the Drift tab and F6 Sliders, included in profiles, and re-asserted at 4 Hz.
+**Build your car.** Per-car, 3-tier upgrades bought in the F5 menu or the in-game Mod Shop:
+Drift Setup Kit, Drift Suspension, Steering Lock, Brake Bias, Reinforced Chassis and
+Handbrake Force (Drift tab); Engine Power, Take-Off Acceleration, Top Speed, Brake Force and
+grip upgrades (Launch Grip, High-Speed Grip, Front Grip, Rear Grip) (Handling tab). Every
+upgrade starts from the car's captured stock values and can be reset to stock. The F6 Tune
+page has a slider for every upgrade, per-car overrides, and a Prices tab to edit what
+anything costs. Prices default to **free ($0)**.
 
-## What's new in 0.5.0 (changes since v0.4.0) - Drift features
+**Drift scoring (optional, OFF by default).** Each 20 Hz sample scores slide angle, speed,
+driver intent and steering into a continuous slide quality: points = distance x quality x
+angle bonus x distance multiplier, banked when you settle. Trick bonuses pay into the live
+combo: manji transitions, 180/360/540/720 spins, donuts, and TRANSITION bonuses for chaining
+trick families (e.g. a 180 caught into a reverse drift). A drift can **fail**: a hard crash
+or a real spinout loses the live combo with a **DRIFT FAILED** banner naming the reason.
+Reverse drifting (reverse gear, sliding backwards) is scored too. Everything is tunable from
+Scoring and is locked to the standard config while sharing to the leaderboard.
 
-- **Drift tab upgrades:** **Handbrake Force**, **Steering Lock**, **Drift Suspension**, **Brake Bias** and **Reinforced Chassis** now live in the **Drift** tab (F5 > Drift); Engine Power, Take-Off Acceleration, Top Speed, Brake Force and the Traction submenu stay in Handling.
-- **Drift Suspension is BROKEN:** marked **BROKEN**, greyed out and skipped by menu navigation (not selectable) in both the F5 Drift tab and the F6 Sliders page. It is not applied, so applies no longer report the 4 suspension fields as failed; existing saved tiers are kept but inactive until the plugin lookup is fixed. Brake Bias still applies normally.
-- **Steering Lock (new upgrade):** `fSteeringLock` x1.10 / x1.20 / x1.30 tiers (Drift tab + Mod Shop + F6 slider); multiplies the game's current steering base, so it stacks on the game's Drift Setup steering-lock raise, re-adopts that base when Drift Setup is added/removed, and re-asserts at 4 Hz.
-- **Brake Bias (new upgrade):** `fBrakeBias` x0.92 / 0.84 / 0.76 tiers (Drift tab + Mod Shop + F6 slider); more rear trail-brake rotation. Cars whose captured stock bias is 0 tune from 0.55 and restore 0 when removed.
-- **Tyre heat model + TYRES HUD card (optional, OFF by default):** enable in Options or Handling > Drift Assists > Tyre heat model. Tracks four wheel temperatures (FL/FR/RL/RR) from wheelspin, handbrake, sliding, braking and airflow; tyre grip is 0.90 cold, 1.0 at 70-100 C and fades to 0.84 (greasy) by 135 C. The TYRES card shows COLD / WARMING / OPTIMAL / HOT / GREASY and per-wheel temps (2 C buckets, max 4 updates/s), sits bottom-right above the speedometer (or bottom-right with the speedo hidden). Saved in `driftify_heat_v1`.
-- **Clutch Kick (new button):** bindable key (default **C**) and pad (default None) in Handling > Transmission; dumps a brief torque surge (~x1.75 peak, decaying to 1.0 over 0.55 s, 1.0 s cooldown) through the throttle controller power write. Works in every transmission mode, including from standstill.
-- **Shift Lock (new toggle):** Handling > Transmission. In **Manual** mode, high-speed downshifts (speed >= 7 m/s) are allowed up to 1.25x the rev limit and bite the rear tyres for ~0.28 s via `VEHICLE::SET_VEHICLE_HANDBRAKE`. In **Driftify Auto**, the Shift Down key is a one-shot Shift Lock (drops one gear for 1.0 s, predicted rpm <= 1.15x limit, rear bite) then Auto resumes. HUD shows KICK / SHIFT LOCK on the full card ASSIST line and flashes them on the compact card third line. Saved in `driftify_kick_v1`.
-- **Controller menu fix:** pad presses are debounced on release, so one physical press no longer fires two menu moves/toggles on the controller (menu navigation and the LB + D-Pad / LB/RB shortcuts); keyboard is unchanged.
-- **Drivetrain swap fixed (RWD / AWD / FWD):** now writes the per-wheel drive weights and driven flags (`CWheel+0x1188` drive data `+0x04`, `0x10` flag at `CWheel+0x1198`) alongside `fDriveBiasFront`, so the driven axle changes live while you stay in the car.
-- **Reverse Only / Reverse delay fixes:** analog-aware reverse input (light trigger/stick pull > 0.12 engages), the reverse clamp only engages when slow (< 3 m/s) or rolling backwards (brakes stay brakes at forward speed) and is re-asserted every 0.5 s while held; WIP labels removed.
-- **Take-Off Acceleration / Top Speed fix:** final drive is written as `(stock x Take-Off) / (1 + top-speed pct / 100)` and Stock Auto runs the final-drive watcher at 4 Hz even with the speedometer hidden; WIP labels removed.
-- **Kerosene drivetrain hand-off fix:** 4 Hz state poll, transient RPC failures keep the last state, and Driftify's final-drive watcher pauses while Kerosene's Drivetrain & Sound is active and re-arms on resume; WIP labels removed.
-- **Review polish:** heat/HUD redraw throttling (2 C buckets, max 4/s), heat OFF fast paths, cached unheated grip targets, 4 Hz grip re-assert, profile builder moved to `drift/profile.luau`, stock backfill batched into one `get_many`, plugin 0.3.4 (48-hash `get_many`/`set_many`, 2048-byte RPC buffer).
+**Global leaderboard (optional, join in-game).** Total Points, Highest Combo and Longest
+Drift boards on a Cloudflare Worker + D1 backend, shown in the Club tab with your rank, the
+top 10 and live status. Usernames are optional, public and fixed once chosen; you can stay
+private, opt out or rejoin at any time. Admins can ban/unban players, post a notice and
+reset the board (a new season: clients reset their local stats automatically).
+
+**HUD and assists (optional, OFF by default).** Speedometer and drift meter (compact card or
+full drift card with slip bar, target, nose/travel arrows and assist line), plus optional
+assists: progressive throttle, slope trim, engine-brake softening, Anti-Spin Guard (cuts
+power at too much angle) and Drift Coast (a short throttle-lift freewheel carry, tuned per
+car). A tyre heat model (wheel temperatures -> grip) with a TYRES card is available too,
+along with a Clutch Kick button and Shift Lock.
+
+**Drivetrain and gearbox.** Per-car Stock Auto / Driftify Auto (smart shifting, drift gear
+control) / Manual with rebindable keys, a RWD/AWD/FWD drivetrain swap that rewires which
+wheels are driven, Reverse Only, and a Kerosene drivetrain hand-off.
+
+**Teleport tab.** 7 built-in drift spots, up to 16 custom spots, a saved checkpoint with
+keyboard and controller-combo hotkeys, and the warp logic built in.
+
+**Defaults:** every optional extra spawns **OFF** (scoring, HUD cards, assists, heat,
+Drift Coast, Shift Lock, Reverse Only, custom drivetrain; same state as Options > Disable all
+extras) and all prices are $0 - turn on what you want. Upgrades, sliders, the drivetrain
+swap, teleport and the menus work out of the box. Existing saves keep their saved values.
+
+## What's new in 0.6.0 (changes since v0.5.1)
+
+- **Drift Coast**, **global leaderboard** (Club tab panel, join/opt-out, Worker + D1,
+  public /leaderboard page, admin page with bans, notice and reset) and leaderboard
+  **seasons** (admin reset archives scores and resets every client's local stats).
+- **Leaderboard scoring lock** (standard scoring while opted in), retuned Club rank ladder.
+- **Reverse drifting** scoring, **TRANSITION** bonuses, speed-scaled trick bonuses, retuned
+  manji and donut values, and a rebuilt **spin tracker** (360s/180s survive low speed and
+  reverse gear; completion tolerance; 180 -> reverse drift -> 180 totals a 360).
+- **Fail conditions** with a DRIFT FAILED banner: crash (velocity-vector based, works under
+  god mode) and spinout (rotated out, slow and not rotating).
+- **Drift Suspension fixed and re-enabled** (plugin 0.3.5); tyre cooling fix; teleport
+  controller-combo bindings; debug-log toggle; Options > Disable all extras.
+- **New defaults:** all optional extras spawn OFF; all default prices free ($0).
+- Plugin 0.3.7, new modules `drift/coast.luau`, `drift/leaderboard.luau`,
+  `drift/d2d_ui.luau`, and `leaderboard-worker/`.
+- Full list: [CHANGELOG.md](CHANGELOG.md).
+
 ---
 
 ## Layout
@@ -40,7 +84,7 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 
 | Path | What it is |
 |---|---|
-| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\profile.luau` (handling profile builder), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\susp.luau` (Drift Suspension + Brake Bias helper, stock backfill), `scripts\lib\drift\heat.luau` (tyre heat model: cold/optimal/greasy temps + HUD data), `scripts\lib\drift\kick.luau` (Clutch Kick button + Shift Lock technique), `scripts\lib\drift\summary.luau` (APPLY log summary), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
+| `mod\packages\driftify\` | The mod package source: `vise.mod.json`, `scripts\driftify.luau` (entry), `scripts\lib\driftify_scoring.luau` (scoring + tricks core module, `require("@/driftify_scoring")`), `scripts\lib\drift\gearbox.luau` (drift gear control), `scripts\lib\drift\throttle.luau` (throttle/slope/engine-brake/nose guard), `scripts\lib\drift\hud.luau` (drift HUD card + trick popup text), `scripts\lib\drift\ui.luau` (slider numeric typing), `scripts\lib\drift\sliders.luau` (per-car slider ceilings), `scripts\lib\drift\upgrades.luau` (upgrade catalog + slider definitions), `scripts\lib\drift\fields.luau` (handling field lists), `scripts\lib\drift\profile.luau` (handling profile builder), `scripts\lib\drift\drive.luau` (Drivetrain layout helper), `scripts\lib\drift\steer.luau` (Steering Lock helper), `scripts\lib\drift\susp.luau` (Drift Suspension + Brake Bias helper, stock backfill), `scripts\lib\drift\heat.luau` (tyre heat model: cold/optimal/greasy temps + HUD data), `scripts\lib\drift\kick.luau` (Clutch Kick button + Shift Lock technique), `scripts\lib\drift\leaderboard.luau` (global leaderboard client, Club submenu, startup opt-in, seasons/reset, scoring lock, formatters), `scripts\lib\drift\coast.luau` (Drift Coast throttle-lift carry), `scripts\lib\drift\d2d_ui.luau` (Direct2D side-menu + input layer), `scripts\lib\drift\summary.luau` (APPLY log summary), `scripts\lib\drift\teleport.luau` (teleport spots, checkpoint, warp), `modshop\driftify.modshop.json`. `plugin\build.ps1` writes the built `plugins\driftify-core.asi` into this folder |
 | `plugin\driftify_core.cpp` | Source of `driftify-core.asi` (handling fields, clone, gearbox, gear telemetry, RPC bridge, `driftify:ui` / `driftify:hud` events) |
 | `plugin\driftify_overlay.hpp` | Direct2D + DirectWrite side-menu/HUD renderer and click-through layered overlay window/threads |
 | `plugin\build.ps1` | Builds the plugin with MSVC x64 (`plugin\bin\driftify-core.asi`) and copies it into the package folder and `dist\` |
@@ -51,7 +95,8 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 | `tools\build_release.ps1` | Builds the release share package `dist\Driftify-Mod.zip` (attached to GitHub releases) |
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
-| `CHANGELOG.md` | v0.5.1 lists the installer change; v0.5.0 lists the differences from v0.4; older history follows below |
+| `leaderboard-worker\` | Cloudflare Worker + D1 source (`worker.js`: leaderboard with seasons, submit, withdraw, public `/leaderboard` page, admin page with ban/unban, notice, reset and `history` archive) and deploy notes (`README.md`) |
+| `CHANGELOG.md` | v0.6.0 lists every change since v0.5.1; v0.5.1 and older history follows below |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
 
 The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
@@ -115,6 +160,9 @@ packages\driftify\
   scripts\lib\drift\susp.luau
   scripts\lib\drift\heat.luau
   scripts\lib\drift\kick.luau
+  scripts\lib\drift\coast.luau
+  scripts\lib\drift\leaderboard.luau
+  scripts\lib\drift\d2d_ui.luau
   scripts\lib\drift\summary.luau
   scripts\lib\drift\teleport.luau
 ```
@@ -127,6 +175,12 @@ LB + D-Pad Right) to open Driftify.
 
 ## How it works
 
+- **Global leaderboard Worker:** `leaderboard-worker\worker.js` (Cloudflare
+  Workers + D1 free tier) stores scores and bans, serves the line-format
+  leaderboard to the plugin, and hosts the `/admin` moderation page. Deploy
+  it once and set the `ADMIN_PASSWORD` secret; the mod talks to
+  `https://driftify-leaderboard.driftify.workers.dev` by default (see
+  `leaderboard-worker\README.md`).
 - `scripts\driftify.luau` is the mod logic: the Direct2D side-menu model and
   navigation (main F5 page: Drift / Handling / Stats / Club / Teleport; separate Tune page:
   Sliders / Prices; submenus, numeric price keypad), per-car tiers keyed by
@@ -177,30 +231,39 @@ LB + D-Pad Right) to open Driftify.
   Lot, VCIA Loops, Panos Plaza Lot, Go-Kart Track, Mnt Kal Downhill Turns,
   Gelhorn RW Access Roads, Millport Dock) and up to 16 **custom spots** (Save
   current spot..., rename/delete in each spot's submenu). **Set checkpoint / Return to checkpoint** save and warp back
-  to your current position; both have **bindable keys, default Unbound** (pick
-  the key in the row, press a key to bind, 8 s timeout; keys already used by the
-  menu/tune/shift shortcuts are rejected). Warps use the streaming-collision
+  to your current position; both have **bindable keys and controller combos,
+  default Unbound** (pick the key in the row, press a key to bind, 8 s timeout;
+  keys already used by the menu/tune/shift shortcuts are rejected. **Set
+  checkpoint pad** / **Return checkpoint pad** cycle through 18 two-button
+  combos - LB/RB + D-pad, LB/RB + face buttons, LS+RS - skipping combos used by
+  the menu/tune shortcuts; **Clear checkpoint keys** clears both keyboard and
+  controller bindings). Warps use the streaming-collision
   flow (`LOAD_SCENE_START_SPHERE`, `SET_FOCUS_POS_AND_VEL`,
   `REQUEST_COLLISION_AT_COORD`, `SET_ENTITY_COORDS_NO_OFFSET`,
   `SET_VEHICLE_ON_GROUND_PROPERLY`); heading is radians. Works in a vehicle or
   on foot; positions are clamped to the Leonida map bounds.
 - **Full drift HUD + trick popup + driving assists:** Options > **Full drift HUD**
-  (ON by default) shows the full drift card - state pill (IN TARGET / NEAR
-  LIMIT / ROTATION), slip-vs-target bar 0-90 deg with green/amber/red zones,
-  nose-vs-travel arrows + yaw arc and the ASSIST line; OFF uses the compact
-  card. A transparent top-centre popup shows the current trick name. Assists
-  (all optional in Options): progressive throttle, slope trim, engine-brake
-  softening, stepped nose guard with hysteresis, downhill handbrake softening
-  (HB SOFT), Clutch Kick / Shift Lock indicators (KICK / SHIFT LOCK) and
-  slope-aware Smart gear control in the Driftify Auto gearbox.
+  (OFF by default; turn it on together with the drift meter) shows the full
+  drift card - state pill (IN TARGET / NEAR LIMIT / ROTATION), slip-vs-target
+  bar 0-90 deg with green/amber/red zones, nose-vs-travel arrows + yaw arc and
+  the ASSIST line; OFF uses the compact card. A transparent top-centre popup
+  shows the current trick name. Assists (all optional and OFF by default):
+  **Throttle assist** (Off / Progressive / Progressive + slope), **Engine-brake
+  softening**, **Anti-Spin Guard** (Off / Soft / Medium / Strong), downhill
+  handbrake softening (HB SOFT), Clutch Kick / Shift Lock indicators (KICK /
+  SHIFT LOCK), **Drift gear control** (Off / Hold / Smart in Driftify Auto) and
+  F5 > Drift Assists > **Drift Coast** (per-car throttle-lift freewheel carry:
+  Drift Coast ON/OFF, Carry time, Coast power, Rear looseness; default OFF,
+  saved in `driftify_coast_v1`).
 - **Tyre heat model (Options or Drift Assists > Tyre heat model, OFF by default):**
   `scripts\lib\drift\heat.luau` tracks four wheel temperatures (FL/FR/RL/RR,
   deg C): rear heat from wheelspin, handbrake, sliding and throttle load;
   front heat from lateral load, braking and rolling; airflow cools them.
   Starting cold (45 C), tyres lose up to 10% grip below 70 C, are optimal
-  between 70-100 C, and fade to 84% (greasy) by 135 C. Rolling/throttle
-  baseline heat means gentle driving settles around 60-75 C (WARMING/OPTIMAL)
-  instead of staying permanently cold. The front/rear axle grip factors scale
+  between 70-100 C, and fade to 84% (greasy) by 135 C. The rolling baseline
+  heat scales with speed (0 parked, 1 at ~14 m/s), so parked or slow tyres cool
+  toward ambient while gentle driving settles around 60-75 C (WARMING/OPTIMAL)
+  and burnouts still heat the rears. The front/rear axle grip factors scale
   the car's profile tyre targets (`fTyreFrictionFront/Rear` + the six grip-cap
   fields) on top of tiers and sliders; the unheated base is restored on
   leaving the car, the grip fields are re-asserted at 4 Hz while heat or a
@@ -231,34 +294,123 @@ LB + D-Pad Right) to open Driftify.
     shows `SHIFT LOCK` while active (the compact card's third line flashes
     KICK / SHIFT LOCK too).
   - Bindings/toggle are saved separately in `driftify_kick_v1`.
-- **Drift scoring & Club:** every 20 Hz sample produces a smoothed **slide
-  quality** (0-1) from slip angle, speed, driver intent (throttle / handbrake /
-  feint, 0.30 s intent grace) and steering (0.30 s grace), with a small penalty
-  for rotating out fast at a big angle. A slide needs at least 6 m/s (~22 km/h),
-  15-155 deg slip (deep angles score; straight reverse is excluded) and 0.12 s
-  of hold to start scoring. Points = 10 x metres slid x quality x distance
-  multiplier (steps every 15 m of quality-weighted slide, +0.5 per step, cap
-  x5.0) x angle bonus (x1.0 at 15 deg to x2.0 at 60 deg). A combo banks only
-  after **1.4 s settled**: neutral crossings, transitions, brief throttle lifts
-  and spin pauses pause scoring but keep the combo alive. Only hard impacts
-  cancel (8+ health points or 8+ m/s speed loss in one sample on contact; 1.2 s
-  lock) - light scrapes do not. Throttle/brake/handbrake are read as 0-1
-  analog triggers (`PAD::GET_CONTROL_NORMAL`) and steering from the analog pad
-  axis, with keyboard and digital fallbacks. The log names the gate that
-  paused or cancelled a combo (`DRIFT GAP reason=...`, `DRIFT RESUME`,
-  `DRIFT CANCEL crash ...`). The logic lives in `scripts\lib\driftify_scoring.luau`
-  (`SC.cfg` holds every tunable).
-- **Trick bonuses (into the live combo):** manji / transition chains (+150 x
-  chain, cap x5), spins 180/360/540/720 (+150/+500/+900/+1400, tracked through
-  the signed slip sweep so 180 + rolling back + next 180 = 360/540), and
-  donuts (+300 per revolution after 0.5 s steady rotation at 6-14 m/s). A spin
-  locks out manji while it is in progress. Additive trick-multiplier hooks are
-  wired but 0.0 for now (bonus points only).
+- **Drift scoring & Club (optional, OFF by default - Options > Drift scoring):**
+  every 20 Hz sample produces a smoothed **slide quality** (0-1) from slip
+  angle, speed, driver intent (throttle / handbrake / feint, 0.30 s intent
+  grace) and steering (0.30 s grace), with a small penalty for rotating out
+  fast at a big angle. A slide needs at least 6 m/s (~22 km/h), 15-155 deg
+  slip (deep angles score; straight reverse is excluded) and 0.12 s of hold to
+  start scoring. Points = 10 x metres slid x quality x distance multiplier
+  (steps every 15 m of quality-weighted slide, +0.5 per step, cap x5.0) x
+  angle bonus (x1.0 at 15 deg to x2.0 at 60 deg). A combo banks only after
+  **1.4 s settled**: neutral crossings, transitions, brief throttle lifts and
+  spin pauses pause scoring but keep the combo alive. Throttle/brake/handbrake
+  are read as 0-1 analog triggers (`PAD::GET_CONTROL_NORMAL`) and steering from
+  the analog pad axis, with keyboard and digital fallbacks. The log names the
+  gate that paused a combo (`DRIFT GAP reason=...`, `DRIFT RESUME`) and any
+  fail (`DRIFT FAILED reason=crash|spinout ... lost=...`). The logic lives in
+  `scripts\lib\driftify_scoring.luau` (`SC.cfg` holds every tunable).
+- **Fail conditions:** a live combo can **fail** and lose its points (never
+  banked) with a **DRIFT FAILED** banner (CRASHED / SPUN OUT) for 2.5 s, a
+  status line message, a 1.2 s scoring lock and cleared trick/spin state.
+  - **Crash:** on a new contact, a 3D velocity-vector change `dv >=
+    crash_speed_drop` (default 3.0 m/s) or a scalar speed drop of that size
+    counts as a hard impact - this works under god mode / Kerosene auto-repair
+    where the car takes no damage. Health loss (8 pts) is still checked too;
+    light scrapes without a real velocity change are ignored.
+  - **Spinout:** the car rotated past `spinout_slip` (90 deg) and did not
+    recover: still deep while slow (below 2 m/s) and no longer rotating
+    (`|yaw| < 25 deg/s`) for 0.4 s. A car that keeps rotating at low speed, an
+    active spin and reverse drifts never fail as spinouts.
+- **Trick bonuses (into the live combo):** trick bonuses are **speed-scaled**
+  (`trick_min_scale` 0.30 at `min_speed`, full at `trick_full_speed` 25 m/s) so
+  slow tricks cannot farm full value. **Manji** / transition chains (+150 x
+  chain, cap x5; 3.0 m committed slide, 12 deg hysteresis, and a 90 deg manji
+  max slip guard so a spin is never paid as manjis). **Spins**
+  180/360/540/720 (+150/+500/+900/+1400) use the signed slip sweep with a
+  20 deg completion tolerance (a real 360 pays at 340 deg); the episode pauses
+  (not resets) below 4 m/s for up to 2.0 s, expires after 1.6 s without
+  rotation, and survives reverse gear (the back half of a 360 is travelled
+  backwards in gear 0): a settled reverse drift holds the sweep, so
+  `180 -> reverse drift -> 180` still totals a 360. **Donuts** (+200 per
+  revolution after 0.5 s steady rotation at 6-14 m/s). **Reverse drifting**
+  (reverse gear, travelling backwards while sliding) is scored on `180 - slip`
+  with its own 3 m/s speed gate and `reverse_mult` (default x1.00), and pays no
+  spin / manji / donut tricks. **Transitions:** chaining two different trick
+  families (SPIN, REVERSE, MANJI, DONUT) within 2.5 s pays a TRANSITION bonus
+  (default 200, e.g. `TRANSITION SPIN>REVERSE`). Additive trick-multiplier
+  hooks are wired but 0.0 for now (bonus points only).
 - **F5 > Scoring (also Club > Scoring):** presets **Casual / Balanced /
   Strict**, live sliders for Min speed, Min slip, Combo grace, Points per
-  metre, Angle bonus max, Distance mult cap and Trick bonus scale, plus a
-  Trick bonuses toggle. Changes apply on the next sample and are saved in
-  `driftify_scoring_v1`.
+  metre, Angle bonus max, Distance mult cap, Trick bonus scale, Trick
+  full-speed, Trick min scale, Manji slip / max slip / min slide, Spin
+  reversal / low-speed hold / tolerance, Spinout angle / speed / hold, Reverse
+  drift mult, Transition bonus and Crash speed delta, plus a Trick bonuses
+  toggle and a Reverse drifting toggle. Changes apply on the next sample and
+  are saved in `driftify_scoring_v1`. While sharing to the global leaderboard
+  the whole scoring config is locked to the standard "Balanced" values and
+  these rows are disabled; personal tuning returns on opt-out.
+- **Global leaderboard (Club tab, `scripts\lib\drift\leaderboard.luau`):**
+  - **Right panel:** while the Club tab is open, a Direct2D panel on the right
+    edge (same rounded card size/height as the left menu panel) shows the
+    selected board title, your rank + score, LIVE/CACHED/OFFLINE status and
+    the top 10 rows (clipped to the panel bottom, your row highlighted).
+  - **Boards / units:** **Total Points** (all banked points), **Highest
+    Combo** (best single banked combo) and **Longest Drift** (longest single
+    drift, stored canonically in metres and shown in **feet** by default or
+    **metres** via the Units option).
+  - **Startup opt-in:** the first F5 open shows a Leaderboard prompt: **Join
+    - enter a username** (in-menu keyboard, 1-16 chars) or **No
+    thanks - stay private**. The choice is saved in `driftify_lb_v1`; opt back
+    in later from **Club > Leaderboard**. The prompt warns that usernames are
+    public, using your real name is not encouraged, and usernames are fixed
+    once chosen (they cannot be changed, including after opting out and back in).
+  - **Club > Leaderboard submenu:** Status line, Board, Distance units,
+    Display name (read-only, shows locked name), **Opt out of leaderboard** /
+    **Opt back in** (or Join leaderboard before first join), and Refresh now.
+    Opting out deletes your row on the Worker and clears your cached entry;
+    opting back in resubmits your current stats with the same locked name
+    without reopening the name keyboard. A banned player id sees
+    `BANNED FROM LEADERBOARD` and submissions are rejected.
+  - **Live cadence:** fetches when Club opens, right after each banked combo
+    (which submits combo/career/best distance/car/avg angle/mult), every ~5 s
+    while Club stays open, and on Refresh now. The last snapshot per board is
+    cached in `driftify_lb_cache_v1` for offline viewing; responses come back
+    as plain lines from the Worker (no JSON parser in C++).
+  - **Seasons / reset:** the Worker keeps a backend-only scoring season. The
+    admin **Reset leaderboard** button (`/admin`, confirmed) archives the
+    finished season's rows into `history`, clears the live board and bumps the
+    season (bans are kept; the season number is never shown in game). Clients
+    read the season from every response plus a 60 s background probe and a
+    startup probe; when it changes they reset their local Club stats (points,
+    rank, best combo, earned), best distance and cached boards so old totals
+    are never re-submitted. Submits carry the client season and outdated
+    clients are rejected with HTTP 409.
+  - **Scoring lock:** while opted in, scoring is standardized to the full
+    standard ("Balanced") config so Total Points and Highest Combo are
+    comparable across players; the Scoring menu rows are disabled while locked
+    and personal tuning returns on opt-out.
+  - **Networking:** the plugin's background WinHTTP worker (no game-thread
+    stalls) calls `https://driftify-leaderboard.driftify.workers.dev`
+    (`DRIFTIFY_LB_URL` overrides it for local tests). The Worker (`DB` D1
+    binding) auto-creates `scores` / `bans` / `settings` / `history` and
+    exposes `/admin` for ban/unban, the confirmed Reset (archive + season
+    bump) and a **custom message** (NOTICE at the bottom of the in-game
+    leaderboard panel and the public page; blank = hidden, max 200 chars) all
+    protected by the `ADMIN_PASSWORD` secret, plus a public `/leaderboard`
+    browser page listing all ranked players with board tabs (Total Points /
+    Highest Combo / Longest Drift), High to Low / Low to High sorting, and a
+    feet/metres toggle for Longest Drift; see `leaderboard-worker/README.md`
+    and `leaderboard-worker/worker.js` for the source to deploy. Banning is
+    best-effort: deleting local storage creates a new anonymous player id.
+  - **Disable all extras:** the first row in **Options** (two-step confirm)
+    turns off scoring/tricks, assists (throttle, engine-brake, anti-spin),
+    speedometer/drift-meter/full-HUD cards, debug log, tyre heat, custom
+    drivetrain (Driftify Auto/Manual -> Stock), Reverse Only, Shift Lock and
+    Drift Coast; upgrades, sliders, drivetrain swap and menus stay usable.
+    The toggles are saved immediately and the menu rows update in place.
+    This is also the state every fresh install starts in (all optional extras
+    OFF by default), and all default prices are $0.
 - Upgrades (per specific car, 3 tiers each, unconditional unless noted):
   **Drift tab:** **Handbrake Force** (`fHandBrakeForce` x1.25/1.60/2.00),
   **Steering Lock** (`fSteeringLock` x1.10/1.20/1.30; multiplies the game's
@@ -434,7 +586,7 @@ powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
 ```
 
 The release zip is attached as the `Driftify-Mod.zip` asset of the named GitHub
-release (`v0.5.1` for version 0.5.1).
+release (`v0.6.0` for version 0.6.0).
 
 ---
 
@@ -452,7 +604,7 @@ release (`v0.5.1` for version 0.5.1).
 - **Release versions drive the update notice:** bump `version` in
   `mod\packages\driftify\vise.mod.json` when publishing a release. The script
   sends that version with the `update_check` RPC; the latest non-prerelease
-  GitHub release tag (for example `v0.5.1`) is compared numerically against it.
+  GitHub release tag (for example `v0.6.0`) is compared numerically against it.
   The `unstable` rolling pre-release is ignored so unstable users are not
   nagged. For local testing, set `DRIFTIFY_UPDATE_URL` to an `http(s)` URL that
   returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) â€” this
@@ -476,9 +628,19 @@ release (`v0.5.1` for version 0.5.1).
   drive data shared by cars of the same model, so while a swap is active other
   cars of that model nearby drive the same way; the stock weights/flags are
   restored when you reset/revert the car or switch to another vehicle.
-- **Drift Suspension (fixed in 0.5.1, plugin 0.3.5):** resolves the live
-  `SuspensionHandlingData` container and both axle `SuspensionInfo` blocks;
-  pending in-game verification.
+
+- **Leaderboard privacy:** the public `/v1/leaderboard` JSON omits anonymous
+  `player_id` values (only the password-protected admin listing shows them);
+  public rows carry the chosen display name, scores and submitted stats only.
+  Score verification is client-side/best-effort (see admin banning).
+- **Global leaderboard:** requires the season-enabled `leaderboard-worker/worker.js`
+  to be deployed and the Worker's `ADMIN_PASSWORD` secret to be set. After an
+  admin reset the old season stays only in the `history` table (not restorable
+  from the game).
+- **Existing saves keep their values:** the new "all extras OFF / free prices"
+  defaults apply to fresh installs/configs; saves from older versions keep
+  their saved options and edited prices (Options > Disable all extras turns
+  the extras off, and the Prices tab has Set all prices free).
 - **Still to verify in-game:** Shift Lock trigger conditions (Manual or
   Driftify Auto, speed >= 7 m/s, gear above 1), Brake Force / Handbrake Force
   tiers and the remaining Tune-page sliders.

@@ -38,13 +38,16 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -54,11 +57,12 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.5";
+constexpr const char* kPluginVersion = "0.3.7";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
     L"https://github.com/Sloppenheimerr/Driftify/releases/latest";
+constexpr wchar_t kLbUrlDefault[] = L"https://driftify-leaderboard.driftify.workers.dev";
 constexpr uintptr_t kMinValidPtr = 0x10000u;
 constexpr uint32_t kMaxComponentsPerEntity = 256u;
 constexpr uint64_t kMaxComponentStride = 0x100000u;
@@ -286,6 +290,32 @@ struct DriveOpResult {
     uint32_t driven = 0u;
 };
 
+struct LbRow {
+    int rank = 0;
+    std::string name;
+    double score = 0.0;
+    bool me = false;
+};
+
+struct LbSnapshot {
+    bool good = false;
+    bool banned = false;
+    std::string board;
+    int season = 0;
+    std::string message;
+    int you_rank = 0;
+    double you_score = 0.0;
+    std::string you_name;
+    std::vector<LbRow> rows;
+    std::string error;
+    uint64_t seq = 0u;
+};
+
+struct LbPost {
+    std::string path;
+    std::string body;
+};
+
 struct State {
     const vise_host_api_v1* host = nullptr;
     vise_handle_t rpc_sub{};
@@ -334,6 +364,23 @@ struct State {
     std::string update_url;
     std::string update_error;
     bool update_newer = false;
+
+    // Async leaderboard HTTP worker (WinHTTP on its own thread; script polls).
+    std::mutex lb_mu;
+    std::condition_variable lb_cv;
+    std::thread lb_thread;
+    bool lb_started = false;
+    bool lb_stop = false;
+    bool lb_pending_get = false;
+    std::string lb_get_board;
+    std::string lb_get_pid;
+    uint64_t lb_get_seq = 0u;
+    std::deque<LbPost> lb_posts;
+    bool lb_have_snapshot = false;
+    LbSnapshot lb_snapshot;
+    bool lb_banned = false;
+    std::atomic<uint64_t> lb_seq{0u};
+    uint64_t lb_last_seq = 0u;
 };
 
 State g_state;
@@ -2276,6 +2323,369 @@ bool kerosene_drivetrain_state(int& present, int& enabled) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// Leaderboard HTTP client (async worker thread; script polls for results).
+// ---------------------------------------------------------------------------
+
+std::wstring lb_base_url()
+{
+    wchar_t buf[1024]{};
+    const DWORD n = GetEnvironmentVariableW(L"DRIFTIFY_LB_URL", buf, 1024);
+    std::wstring url;
+    if (n > 0u && n < 1024u)
+        url.assign(buf, n);
+    else
+        url.assign(kLbUrlDefault);
+    while (!url.empty() && url.back() == L'/')
+        url.pop_back();
+    return url;
+}
+
+std::wstring lb_wide(const std::string& text)
+{
+    std::wstring out;
+    out.reserve(text.size());
+    for (const unsigned char c : text)
+        out.push_back(static_cast<wchar_t>(c));
+    return out;
+}
+
+std::string lb_safe_board(const std::string& board)
+{
+    if (board == "career" || board == "dist")
+        return board;
+    return "combo";
+}
+
+bool lb_http_request(const std::wstring& url, const wchar_t* method, const std::string& req_body,
+                     std::string& body, int& status_out, std::string& error) noexcept
+{
+    body.clear();
+    error.clear();
+    status_out = 0;
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    wchar_t host[256]{};
+    wchar_t path[2048]{};
+    wchar_t extra[1024]{};
+    parts.lpszHostName = host;
+    parts.dwHostNameLength = static_cast<DWORD>(std::size(host));
+    parts.lpszUrlPath = path;
+    parts.dwUrlPathLength = static_cast<DWORD>(std::size(path));
+    parts.lpszExtraInfo = extra;
+    parts.dwExtraInfoLength = static_cast<DWORD>(std::size(extra));
+    if (!WinHttpCrackUrl(url.c_str(), static_cast<DWORD>(url.size()), 0u, &parts)) {
+        error = "invalid url";
+        return false;
+    }
+    std::wstring target(path);
+    target.append(extra);
+    HINTERNET session = WinHttpOpen(L"Driftify-Leaderboard/1.0",
+                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                    WINHTTP_NO_PROXY_BYPASS, 0u);
+    if (!session) {
+        session = WinHttpOpen(L"Driftify-Leaderboard/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0u);
+    }
+    if (!session) {
+        error = "WinHttpOpen failed";
+        return false;
+    }
+    WinHttpSetTimeouts(session, 1500, 1500, 2000, 3000);
+    HINTERNET connect = nullptr;
+    HINTERNET request = nullptr;
+    auto cleanup = [&]() {
+        if (request)
+            WinHttpCloseHandle(request);
+        if (connect)
+            WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+    };
+    {
+        std::lock_guard<std::mutex> lock(g_state.lb_mu);
+        if (g_state.lb_stop) {
+            cleanup();
+            error = "stopped";
+            return false;
+        }
+    }
+    connect = WinHttpConnect(session, host, parts.nPort, 0u);
+    if (!connect) {
+        error = "WinHttpConnect failed";
+        cleanup();
+        return false;
+    }
+    const DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0u;
+    request = WinHttpOpenRequest(connect, method, target.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                 WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+    if (!request) {
+        error = "WinHttpOpenRequest failed";
+        cleanup();
+        return false;
+    }
+    const bool is_post = method != nullptr && method[0] == L'P';
+    const std::wstring headers =
+        is_post ? L"Accept: application/json\r\nContent-Type: application/json\r\n"
+                : L"Accept: application/json\r\n";
+    (void)WinHttpAddRequestHeaders(request, headers.c_str(), static_cast<DWORD>(-1),
+                                   WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    LPVOID data = WINHTTP_NO_REQUEST_DATA;
+    DWORD data_len = 0u;
+    if (is_post && !req_body.empty()) {
+        data = const_cast<char*>(req_body.data());
+        data_len = static_cast<DWORD>(req_body.size());
+    }
+    if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0u, data, data_len, data_len, 0u) ||
+        !WinHttpReceiveResponse(request, nullptr)) {
+        error = "request failed";
+        cleanup();
+        return false;
+    }
+    DWORD status = 0u;
+    DWORD status_size = sizeof(status);
+    if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+        error = "status query failed";
+        cleanup();
+        return false;
+    }
+    status_out = static_cast<int>(status);
+    constexpr std::size_t kMaxBody = 256u * 1024u;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(g_state.lb_mu);
+            if (g_state.lb_stop) {
+                cleanup();
+                error = "stopped";
+                return false;
+            }
+        }
+        DWORD available = 0u;
+        if (!WinHttpQueryDataAvailable(request, &available)) {
+            error = "read failed";
+            cleanup();
+            return false;
+        }
+        if (available == 0u)
+            break;
+        if (body.size() + available > kMaxBody) {
+            error = "response too large";
+            cleanup();
+            return false;
+        }
+        std::string chunk(available, '\0');
+        DWORD got = 0u;
+        if (!WinHttpReadData(request, chunk.data(), available, &got)) {
+            error = "read failed";
+            cleanup();
+            return false;
+        }
+        if (got == 0u)
+            break;
+        body.append(chunk.data(), got);
+    }
+    cleanup();
+    return true;
+}
+
+void lb_parse_lines(const std::string& text, LbSnapshot& snap)
+{
+    snap.good = false;
+    snap.banned = false;
+    snap.board.clear();
+    snap.season = 0;
+    snap.message.clear();
+    snap.you_rank = 0;
+    snap.you_score = 0.0;
+    snap.you_name.clear();
+    snap.rows.clear();
+    std::size_t pos = 0u;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        const std::size_t end = nl == std::string::npos ? text.size() : nl;
+        std::string line = text.substr(pos, end - pos);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' '))
+            line.pop_back();
+        if (line.rfind("ok=", 0) == 0) {
+            snap.good = line.substr(3) == "1";
+        } else if (line.rfind("board=", 0) == 0) {
+            snap.board = line.substr(6);
+        } else if (line.rfind("season=", 0) == 0) {
+            snap.season = std::atoi(line.substr(7).c_str());
+        } else if (line.rfind("banned=", 0) == 0) {
+            snap.banned = line.substr(7) == "1";
+        } else if (line.rfind("message=", 0) == 0) {
+            snap.message = line.substr(8);
+        } else if (line.rfind("you_rank=", 0) == 0) {
+            snap.you_rank = std::atoi(line.substr(9).c_str());
+        } else if (line.rfind("you_score=", 0) == 0) {
+            snap.you_score = std::strtod(line.substr(10).c_str(), nullptr);
+        } else if (line.rfind("you_name=", 0) == 0) {
+            snap.you_name = line.substr(9);
+        } else if (line.rfind("row=", 0) == 0) {
+            const std::string rest = line.substr(4);
+            const std::size_t p1 = rest.find('|');
+            const std::size_t p2 = p1 == std::string::npos ? std::string::npos : rest.find('|', p1 + 1u);
+            const std::size_t p3 = p2 == std::string::npos ? std::string::npos : rest.find('|', p2 + 1u);
+            if (p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos) {
+                LbRow row;
+                row.rank = std::atoi(rest.substr(0u, p1).c_str());
+                row.name = rest.substr(p1 + 1u, p2 - p1 - 1u);
+                row.score = std::strtod(rest.substr(p2 + 1u, p3 - p2 - 1u).c_str(), nullptr);
+                row.me = rest.substr(p3 + 1u) == "1";
+                if (row.rank > 0)
+                    snap.rows.push_back(std::move(row));
+            }
+        }
+        if (nl == std::string::npos)
+            break;
+        pos = nl + 1u;
+    }
+}
+
+void leaderboard_worker_main() noexcept
+{
+    for (;;) {
+        LbPost post;
+        bool have_post = false;
+        bool have_get = false;
+        std::string board;
+        std::string pid;
+        uint64_t seq = 0u;
+        {
+            std::unique_lock<std::mutex> lock(g_state.lb_mu);
+            g_state.lb_cv.wait(lock, []() {
+                return g_state.lb_stop || !g_state.lb_posts.empty() || g_state.lb_pending_get;
+            });
+            if (g_state.lb_stop)
+                return;
+            if (!g_state.lb_posts.empty()) {
+                post = std::move(g_state.lb_posts.front());
+                g_state.lb_posts.pop_front();
+                have_post = true;
+            } else if (g_state.lb_pending_get) {
+                board = g_state.lb_get_board;
+                pid = g_state.lb_get_pid;
+                seq = g_state.lb_get_seq;
+                g_state.lb_pending_get = false;
+                have_get = true;
+            }
+        }
+        if (have_post) {
+            std::string body, err;
+            int status = 0;
+            const std::wstring url = lb_base_url() + lb_wide(post.path);
+            const bool ok = lb_http_request(url, L"POST", post.body, body, status, err);
+            const bool good = ok && status == 200 && body.find("\"ok\":true") != std::string::npos;
+            if (status == 403 || (ok && body.find("\"banned\":true") != std::string::npos)) {
+                std::lock_guard<std::mutex> lock(g_state.lb_mu);
+                g_state.lb_banned = true;
+            } else if (good) {
+                std::lock_guard<std::mutex> lock(g_state.lb_mu);
+                g_state.lb_banned = false;
+            } else {
+                static std::atomic<int> post_logs{0};
+                if (post_logs.fetch_add(1, std::memory_order_relaxed) < 6) {
+                    char line[224]{};
+                    std::snprintf(line, sizeof(line),
+                                  "driftify-core: leaderboard %s failed: status=%d %s",
+                                  post.path.c_str(), status, ok ? body.substr(0u, 80).c_str() : err.c_str());
+                    log_line(VISE_LOG_WARN, line);
+                }
+            }
+            continue;
+        }
+        if (!have_get)
+            continue;
+        const std::wstring url = lb_base_url() + L"/v1/leaderboard?format=lines&board=" +
+                                 lb_wide(lb_safe_board(board)) + L"&limit=10&player_id=" + lb_wide(pid);
+        std::string body, err;
+        int status = 0;
+        const bool ok = lb_http_request(url, L"GET", "", body, status, err);
+        LbSnapshot snap;
+        snap.seq = seq;
+        if (ok && status == 200) {
+            lb_parse_lines(body, snap);
+            snap.seq = seq;
+            if (snap.board.empty())
+                snap.board = lb_safe_board(board);
+            if (!snap.good)
+                snap.error = "bad response";
+        } else {
+            snap.error = ok ? ("HTTP " + std::to_string(status)) : (err.empty() ? "offline" : err);
+        }
+        if (snap.good) {
+            static std::atomic<int> get_logs{0};
+            if (get_logs.fetch_add(1, std::memory_order_relaxed) < 4) {
+                char line[160]{};
+                std::snprintf(line, sizeof(line),
+                              "driftify-core: leaderboard poll ok board=%s rows=%u rank=%d banned=%d",
+                              snap.board.c_str(), static_cast<unsigned>(snap.rows.size()),
+                              snap.you_rank, snap.banned ? 1 : 0);
+                log_line(VISE_LOG_INFO, line);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_state.lb_mu);
+            g_state.lb_snapshot = std::move(snap);
+            g_state.lb_have_snapshot = true;
+            g_state.lb_last_seq = seq;
+            g_state.lb_banned = g_state.lb_snapshot.banned;
+        }
+    }
+}
+
+bool ensure_leaderboard_worker() noexcept
+{
+    std::lock_guard<std::mutex> lock(g_state.lb_mu);
+    if (g_state.lb_started)
+        return !g_state.lb_stop;
+    g_state.lb_stop = false;
+    g_state.lb_started = true;
+    try {
+        g_state.lb_thread = std::thread([]() { leaderboard_worker_main(); });
+    } catch (...) {
+        g_state.lb_started = false;
+        return false;
+    }
+    return true;
+}
+
+void stop_leaderboard() noexcept
+{
+    std::thread worker;
+    {
+        std::lock_guard<std::mutex> lock(g_state.lb_mu);
+        g_state.lb_stop = true;
+        g_state.lb_pending_get = false;
+        g_state.lb_posts.clear();
+        if (g_state.lb_thread.joinable())
+            worker = std::move(g_state.lb_thread);
+        g_state.lb_started = false;
+    }
+    g_state.lb_cv.notify_all();
+    if (worker.joinable()) {
+        if (worker.get_id() == std::this_thread::get_id())
+            worker.detach();
+        else
+            worker.join();
+    }
+}
+
+void reset_leaderboard() noexcept
+{
+    std::lock_guard<std::mutex> lock(g_state.lb_mu);
+    g_state.lb_stop = false;
+    g_state.lb_started = false;
+    g_state.lb_pending_get = false;
+    g_state.lb_posts.clear();
+    g_state.lb_have_snapshot = false;
+    g_state.lb_banned = false;
+    g_state.lb_seq.store(0u, std::memory_order_relaxed);
+    g_state.lb_last_seq = 0u;
+}
+
+// ---------------------------------------------------------------------------
 // RPC operations.
 // ---------------------------------------------------------------------------
 
@@ -2364,6 +2774,191 @@ void handle_rpc(std::string_view payload_view) noexcept
                                         static_cast<unsigned long long>(id), present, enabled);
             if (n > 0)
                 send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
+        if (op == "lb_id") {
+            static std::mutex rid_mu;
+            static uint64_t state = 0u;
+            uint64_t v = 0u;
+            {
+                std::lock_guard<std::mutex> lock(rid_mu);
+                if (state == 0u) {
+                    LARGE_INTEGER c{};
+                    QueryPerformanceCounter(&c);
+                    state = (static_cast<uint64_t>(GetTickCount64()) * 0x9E3779B97F4A7C15ull) ^
+                            static_cast<uint64_t>(c.QuadPart) ^
+                            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&g_state)) ^
+                            static_cast<uint64_t>(GetCurrentProcessId());
+                    if (state == 0u)
+                        state = 0x9E3779B97F4A7C15ull;
+                }
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                v = state;
+            }
+            const int n = std::snprintf(out, sizeof(out),
+                                        "{\"id\":%llu,\"ok\":1,\"pid\":\"p_%016llx\"}",
+                                        static_cast<unsigned long long>(id),
+                                        static_cast<unsigned long long>(v));
+            if (n > 0)
+                send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
+        if (op == "lb_get") {
+            std::string board, pid;
+            if (!json_string(body, "board", board) || board.empty())
+                board = "combo";
+            if (!json_string(body, "pid", pid))
+                pid.clear();
+            std::string safe;
+            for (const char c : pid) {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                    safe.push_back(c);
+                    if (safe.size() >= 64u)
+                        break;
+                }
+            }
+            if (safe.size() < 8u)
+                safe.clear();
+            const uint64_t seq = g_state.lb_seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+            if (!ensure_leaderboard_worker()) {
+                respond_id_ok(id, false);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_state.lb_mu);
+                g_state.lb_get_board = lb_safe_board(board);
+                g_state.lb_get_pid = safe;
+                g_state.lb_get_seq = seq;
+                g_state.lb_pending_get = true;
+            }
+            g_state.lb_cv.notify_one();
+            const int n = std::snprintf(out, sizeof(out),
+                                        "{\"id\":%llu,\"ok\":1,\"seq\":%llu}",
+                                        static_cast<unsigned long long>(id),
+                                        static_cast<unsigned long long>(seq));
+            if (n > 0)
+                send_response(out, static_cast<std::size_t>(n));
+            return;
+        }
+
+        if (op == "lb_poll") {
+            double seq_num = 0.0;
+            const uint64_t want = json_number(body, "seq", seq_num) && seq_num >= 0.0
+                                      ? static_cast<uint64_t>(seq_num)
+                                      : 0u;
+            bool done = false;
+            bool banned = false;
+            LbSnapshot snap;
+            {
+                std::lock_guard<std::mutex> lock(g_state.lb_mu);
+                banned = g_state.lb_banned;
+                if (want != 0u && g_state.lb_have_snapshot && g_state.lb_snapshot.seq == want) {
+                    done = true;
+                    snap = g_state.lb_snapshot;
+                }
+            }
+            if (!done) {
+                const int n = std::snprintf(out, sizeof(out),
+                                            "{\"id\":%llu,\"ok\":1,\"done\":0,\"banned\":%d}",
+                                            static_cast<unsigned long long>(id), banned ? 1 : 0);
+                if (n > 0)
+                    send_response(out, static_cast<std::size_t>(n));
+                return;
+            }
+            char head[224]{};
+            std::snprintf(head, sizeof(head),
+                          "{\"id\":%llu,\"ok\":1,\"done\":1,\"good\":%d,\"banned\":%d,"
+                          "\"season\":%d,\"you_rank\":%d,\"you_score\":%.7g,",
+                          static_cast<unsigned long long>(id), snap.good ? 1 : 0,
+                          (snap.banned || banned) ? 1 : 0, snap.season, snap.you_rank, snap.you_score);
+            std::string resp(head);
+            resp += "\"board\":\"" + json_escape(snap.board) + "\",\"message\":\"" +
+                    json_escape(snap.message) + "\",\"you_name\":\"" + json_escape(snap.you_name) +
+                    "\",\"err\":\"" + json_escape(snap.error) + "\",\"rows\":[";
+            for (std::size_t i = 0u; i < snap.rows.size(); ++i) {
+                if (i)
+                    resp.push_back(',');
+                const LbRow& r = snap.rows[i];
+                char rowbuf[256]{};
+                std::snprintf(rowbuf, sizeof(rowbuf),
+                              "{\"r\":%d,\"n\":\"%s\",\"v\":%.7g,\"me\":%d}",
+                              r.rank, json_escape(r.name).c_str(), r.score, r.me ? 1 : 0);
+                resp += rowbuf;
+            }
+            resp += "]}";
+            send_response(resp.c_str(), resp.size());
+            return;
+        }
+
+        if (op == "lb_submit") {
+            std::string pid, name, car;
+            if (!json_string(body, "pid", pid) || pid.empty()) {
+                respond_id_ok(id, false);
+                return;
+            }
+            (void)json_string(body, "name", name);
+            (void)json_string(body, "car", car);
+            double combo = 0.0, career = 0.0, best_dist = 0.0, avg_angle = 0.0, mult = 0.0;
+            double season = 0.0;
+            (void)json_number(body, "combo", combo);
+            (void)json_number(body, "career", career);
+            (void)json_number(body, "best_dist", best_dist);
+            (void)json_number(body, "avg_angle", avg_angle);
+            (void)json_number(body, "mult", mult);
+            (void)json_number(body, "season", season);
+            if (!std::isfinite(combo) || !std::isfinite(career) || !std::isfinite(best_dist) ||
+                !std::isfinite(avg_angle) || !std::isfinite(mult) || !std::isfinite(season)) {
+                respond_id_ok(id, false);
+                return;
+            }
+            char nums[320]{};
+            std::snprintf(nums, sizeof(nums),
+                          "{\"player_id\":\"%s\",\"name\":\"%s\",\"combo\":%.0f,\"career\":%.0f,"
+                          "\"best_dist\":%.3f,\"car\":\"%s\",\"avg_angle\":%.3f,\"mult\":%.3f,"
+                          "\"season\":%.0f}",
+                          json_escape(pid).c_str(), json_escape(name).c_str(),
+                          std::clamp(combo, 0.0, 1e9), std::clamp(career, 0.0, 1e12),
+                          std::clamp(best_dist, 0.0, 1e6), json_escape(car).c_str(),
+                          std::clamp(avg_angle, 0.0, 180.0), std::clamp(mult, 0.0, 10.0),
+                          std::clamp(season, 0.0, 1e9));
+            if (!ensure_leaderboard_worker()) {
+                respond_id_ok(id, false);
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_state.lb_mu);
+                if (g_state.lb_posts.size() >= 16u)
+                    g_state.lb_posts.pop_front();
+                g_state.lb_posts.push_back(LbPost{"/v1/submit", nums});
+            }
+            g_state.lb_cv.notify_one();
+            respond_id_ok(id, true);
+            return;
+        }
+
+        if (op == "lb_withdraw") {
+            std::string pid;
+            if (!json_string(body, "pid", pid) || pid.empty()) {
+                respond_id_ok(id, false);
+                return;
+            }
+            if (!ensure_leaderboard_worker()) {
+                respond_id_ok(id, false);
+                return;
+            }
+            const std::string payload = "{\"player_id\":\"" + json_escape(pid) + "\"}";
+            {
+                std::lock_guard<std::mutex> lock(g_state.lb_mu);
+                if (g_state.lb_posts.size() >= 16u)
+                    g_state.lb_posts.pop_front();
+                g_state.lb_posts.push_back(LbPost{"/v1/withdraw", payload});
+            }
+            g_state.lb_cv.notify_one();
+            respond_id_ok(id, true);
             return;
         }
 
@@ -2805,6 +3400,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         return VISE_ERR_ALREADY_REGISTERED;
 
     reset_update_check();
+    reset_leaderboard();
     g_state.host = host;
     g_state.faulted.store(false, std::memory_order_release);
     driftify::overlay::g_log_cb = &overlay_log_callback;
@@ -2872,7 +3468,9 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
     driftify::overlay::Overlay::Instance().Stop();
     driftify::overlay::HudOverlay::Instance().Stop();
     stop_update_check();
+    stop_leaderboard();
     host->log(host->ctx, VISE_LOG_INFO, view_of("driftify-core shutdown"));
     g_state.host = nullptr;
     reset_update_check();
+    reset_leaderboard();
 }

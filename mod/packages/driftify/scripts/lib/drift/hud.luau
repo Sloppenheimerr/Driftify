@@ -138,11 +138,14 @@ function H.sync(hud: any, cfg: any, busy: boolean): boolean
     local notice_vis = (not busy) and hud.notice_visible
     local trick_vis = (not busy) and hud.trick_visible and hud.trick_value ~= ""
     local tyres_vis = (not busy) and hud.tyres_visible == true
+    -- The leaderboard panel is part of the menu experience (Club tab only), so
+    -- it stays visible while the menu is open; LB clears lb_visible on other tabs.
+    local lb_vis = hud.lb_visible == true
     local ev = (vise :: any).events
     if type(ev) ~= "table" or type(ev.emit) ~= "function" then
         return false
     end
-    if not drift_vis and not speed_vis and not notice_vis and not trick_vis and not tyres_vis then
+    if not drift_vis and not speed_vis and not notice_vis and not trick_vis and not tyres_vis and not lb_vis then
         if hud.sync_hidden then
             return false
         end
@@ -155,6 +158,7 @@ function H.sync(hud: any, cfg: any, busy: boolean): boolean
             notice = { visible = false },
             trick = { visible = false },
             tyres = { visible = false },
+            leaderboard = { visible = false },
         })
         return false
     end
@@ -219,6 +223,18 @@ function H.sync(hud: any, cfg: any, busy: boolean): boolean
         }
     else
         payload.tyres = { visible = false }
+    end
+    if lb_vis then
+        payload.leaderboard = {
+            visible = true,
+            board = hud.lb_board or "",
+            you = hud.lb_you or "",
+            status = hud.lb_status or "",
+            message = hud.lb_message or "",
+            rows = hud.lb_rows or {},
+        }
+    else
+        payload.leaderboard = { visible = false }
     end
     pcall(ev.emit, "driftify:hud", payload)
     return true

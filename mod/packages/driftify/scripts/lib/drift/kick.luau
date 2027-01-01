@@ -109,6 +109,18 @@ local function release_lock()
     K.lock_until = -99.0
 end
 
+-- Programmatic toggle (used by Options > Disable all extras) + row sync.
+K.set_shift_lock = function(on: boolean)
+    K.shift_lock = on == true
+    if not K.shift_lock then
+        release_lock()
+    end
+    save()
+    if K._lock_row ~= nil then
+        K._lock_row.value = K.shift_lock
+    end
+end
+
 local function pressed_kick(): boolean
     local inp: any = (vise :: any).input
     if type(inp) ~= "table" then
@@ -252,13 +264,10 @@ K.rows = function(ui: any): { any }
     end, { id = "kick_pad", badge = K.pads[K.pad].label,
            desc = "Controller button for Clutch Kick." })
     local lock_row = ui.toggle("Shift Lock", K.shift_lock, function(on: boolean)
-        K.shift_lock = on == true
-        save()
-        if not on then
-            release_lock()
-        end
+        K.set_shift_lock(on)
     end, { id = "shift_lock",
            desc = "Manual: high-speed downshifts (Q / D-pad Down) briefly bite the rear tyres like a real shift lock." })
+    K._lock_row = lock_row
     return { key_row, pad_row, lock_row }
 end
 

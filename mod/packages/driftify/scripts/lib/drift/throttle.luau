@@ -53,6 +53,8 @@ T.perf_writes = 0 -- writes since driftify.luau last logged PERF
 T.log_writes = false -- diagnostic THR WRITE lines (set true to debug writes)
 T.last_features = nil
 T.tech = nil :: any -- optional drift/kick.luau: torque_mult() + flags() (Clutch Kick / Shift Lock)
+T.coast = nil :: any -- optional drift/coast.luau: throttle-lift carry (Drift Coast)
+T._coast_power = nil :: number? -- current Drift Coast freewheel floor (nil = not coasting)
 T.status = {
     mult = 1.0, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0,
     eb = 0.0, sliding = false, rising = false, kick = false, lock = false,
@@ -237,9 +239,14 @@ function T.decide(feat: any, cfg: any): any
     local raw = feat.throttle
     local thr_m, slope_m, guard_m = 1.0, 1.0, 1.0
     if raw < 0.03 then
-        -- Lift: soften engine braking only while sliding (own toggle).
-        if feat.sliding and (cfg.thr_ebrake or 0) ~= 0 then
-            return { mult = EB_FLOOR, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0, eb = EB_FLOOR }
+        -- Lift: soften engine braking while sliding (Engine-brake softening), or
+        -- hold the Drift Coast freewheel during the carry window.
+        if feat.sliding then
+            if T._coast_power ~= nil then
+                return { mult = T._coast_power, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0, eb = T._coast_power }
+            elseif (cfg.thr_ebrake or 0) ~= 0 then
+                return { mult = EB_FLOOR, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0, eb = EB_FLOOR }
+            end
         end
         return { mult = 1.0, thr = 1.0, thr_eff = 0.0, slope = 1.0, guard = 1.0, eb = 0.0 }
     end
@@ -275,6 +282,15 @@ function T.update(veh: any, ctx: any)
     T.t += dt
     local feat = T.features(ctx)
     local raw = math.clamp(feat.throttle, 0.0, 1.0)
+    -- Drift Coast: track the throttle-lift carry window for this car.
+    T._coast_power = nil
+    if T.coast ~= nil and type(cfg) == "table" then
+        T.coast.note(cfg.cur_mkey, raw, feat.sliding == true, T.t)
+        local cp: number? = T.coast.power_mult(cfg.cur_mkey)
+        if cp ~= nil then
+            T._coast_power = cp
+        end
+    end
     -- Progressive throttle shaping: analog curve + rise-rate limit so a pedal
     -- stomp builds instead of snapping. Lifting is always instant.
     local shaped = raw

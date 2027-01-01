@@ -20,7 +20,7 @@
       "label": "Drift Setup Kit I",
       "name": 3125717860,
       "about": 3509235349,
-      "price": 2500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -34,7 +34,7 @@
       "label": "Drift Setup Kit II",
       "name": 2691573109,
       "about": 1480445098,
-      "price": 6250,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -48,7 +48,7 @@
       "label": "Drift Setup Kit III",
       "name": 1167112493,
       "about": 1434090499,
-      "price": 12500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -59,10 +59,10 @@
       "category": 2800304293,
       "fits": 3594155383,
       "part": 487593193,
-      "label": "Low-Speed Traction I",
+      "label": "Launch Grip I",
       "name": 2005776712,
       "about": 1136219938,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -73,10 +73,10 @@
       "category": 2800304293,
       "fits": 3594155383,
       "part": 794376571,
-      "label": "Low-Speed Traction II",
+      "label": "Launch Grip II",
       "name": 1679392126,
       "about": 4234137751,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -87,10 +87,10 @@
       "category": 2800304293,
       "fits": 3594155383,
       "part": 2171035038,
-      "label": "Low-Speed Traction III",
+      "label": "Launch Grip III",
       "name": 4046492221,
       "about": 2170156574,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -101,10 +101,10 @@
       "category": 1731444969,
       "fits": 4290603395,
       "part": 795115113,
-      "label": "High-Speed Traction I",
+      "label": "High-Speed Grip I",
       "name": 924427193,
       "about": 3244372782,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -115,10 +115,10 @@
       "category": 1731444969,
       "fits": 4290603395,
       "part": 438129627,
-      "label": "High-Speed Traction II",
+      "label": "High-Speed Grip II",
       "name": 802132756,
       "about": 1589817041,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -129,10 +129,10 @@
       "category": 1731444969,
       "fits": 4290603395,
       "part": 200193918,
-      "label": "High-Speed Traction III",
+      "label": "High-Speed Grip III",
       "name": 2347995142,
       "about": 1306857036,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -146,7 +146,7 @@
       "label": "Front Grip I",
       "name": 2470846714,
       "about": 1906645834,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -160,7 +160,7 @@
       "label": "Front Grip II",
       "name": 2076064042,
       "about": 715096918,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -174,7 +174,7 @@
       "label": "Front Grip III",
       "name": 1639937125,
       "about": 2619052782,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -188,7 +188,7 @@
       "label": "Rear Grip I",
       "name": 3247868678,
       "about": 1111178002,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -202,7 +202,7 @@
       "label": "Rear Grip II",
       "name": 2838925173,
       "about": 2175867117,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -216,7 +216,7 @@
       "label": "Rear Grip III",
       "name": 2151189820,
       "about": 4137361365,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -230,7 +230,7 @@
       "label": "Engine Power I",
       "name": 3978361132,
       "about": 781839519,
-      "price": 2000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -244,7 +244,7 @@
       "label": "Engine Power II",
       "name": 887281952,
       "about": 2066867583,
-      "price": 5000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -258,7 +258,7 @@
       "label": "Engine Power III",
       "name": 2350158096,
       "about": 759809036,
-      "price": 10000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -272,7 +272,7 @@
       "label": "Take-Off Acceleration I",
       "name": 3298641578,
       "about": 2056109914,
-      "price": 2000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -286,7 +286,7 @@
       "label": "Take-Off Acceleration II",
       "name": 1262545126,
       "about": 1988395567,
-      "price": 5000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -300,7 +300,7 @@
       "label": "Take-Off Acceleration III",
       "name": 452026881,
       "about": 2610424486,
-      "price": 10000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -314,7 +314,7 @@
       "label": "Top Speed I",
       "name": 1269549370,
       "about": 1567531161,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -328,7 +328,7 @@
       "label": "Top Speed II",
       "name": 3096269459,
       "about": 1717484537,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -342,7 +342,7 @@
       "label": "Top Speed III",
       "name": 2208546382,
       "about": 1439421356,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -356,7 +356,7 @@
       "label": "Brake Force I",
       "name": 3904760949,
       "about": 1804745858,
-      "price": 2000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -370,7 +370,7 @@
       "label": "Brake Force II",
       "name": 3896693368,
       "about": 1902812414,
-      "price": 5000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -384,7 +384,7 @@
       "label": "Brake Force III",
       "name": 1025572544,
       "about": 3918760128,
-      "price": 10000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -398,7 +398,7 @@
       "label": "Handbrake Force I",
       "name": 1231193241,
       "about": 310333895,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -412,7 +412,7 @@
       "label": "Handbrake Force II",
       "name": 952408093,
       "about": 2929406683,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -426,7 +426,7 @@
       "label": "Handbrake Force III",
       "name": 1745251713,
       "about": 1558854313,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -440,7 +440,7 @@
       "label": "Steering Lock I",
       "name": 3377319905,
       "about": 4016793628,
-      "price": 2000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -454,7 +454,7 @@
       "label": "Steering Lock II",
       "name": 3449234375,
       "about": 2260012803,
-      "price": 5000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -468,7 +468,7 @@
       "label": "Steering Lock III",
       "name": 598089175,
       "about": 1447063016,
-      "price": 10000,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -482,7 +482,7 @@
       "label": "Drift Suspension I",
       "name": 629448629,
       "about": 1329052709,
-      "price": 2500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -496,7 +496,7 @@
       "label": "Drift Suspension II",
       "name": 1184058817,
       "about": 2146242498,
-      "price": 6250,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -510,7 +510,7 @@
       "label": "Drift Suspension III",
       "name": 4278500456,
       "about": 3738580719,
-      "price": 12500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -524,7 +524,7 @@
       "label": "Brake Bias I",
       "name": 197637801,
       "about": 3773718954,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -538,7 +538,7 @@
       "label": "Brake Bias II",
       "name": 1728415633,
       "about": 3842809878,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -552,7 +552,7 @@
       "label": "Brake Bias III",
       "name": 3387105589,
       "about": 2133155834,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -566,7 +566,7 @@
       "label": "Reinforced Chassis I",
       "name": 3549776891,
       "about": 78528356,
-      "price": 1500,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -580,7 +580,7 @@
       "label": "Reinforced Chassis II",
       "name": 3296757289,
       "about": 4258317467,
-      "price": 3750,
+      "price": 0,
       "offer_anchor": "bull_list"
     },
     {
@@ -594,7 +594,7 @@
       "label": "Reinforced Chassis III",
       "name": 1229795301,
       "about": 1538893327,
-      "price": 7500,
+      "price": 0,
       "offer_anchor": "bull_list"
     }
   ],

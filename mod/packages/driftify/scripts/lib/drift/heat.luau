@@ -29,6 +29,7 @@ H.last_f = -1.0
 H.last_r = -1.0
 H.base = nil :: any
 H.clean = true -- live tyre fields equal H.base (no heat offset applied)
+H.last_cr = 1.0 -- last coast rear factor applied (early-exit guard)
 H.t = 0.0 -- module clock (sum of step dt) for HUD display throttling
 H.next_disp = 0.0 -- earliest H.t for the next temperature readout update
 H.shown = nil :: { number }? -- last displayed temps (2 C buckets)
@@ -114,6 +115,7 @@ H.enter = function(vkey: string?)
     H.last_r = -1.0
     H.base = nil
     H.clean = true
+    H.last_cr = 1.0
     H.shown = nil
     H.shown_state = ""
     H.resend = true
@@ -151,9 +153,14 @@ H.step = function(dt: number, run: any, hud: any, vkey: string?): boolean
         -- driving settles around 60-75 C (warming/optimal) instead of staying
         -- permanently cold, while sliding pushes the rears to HOT/GREASY.
         local cool = 0.008 + 0.0012 * spd
-        local qr = 1.0 + thr * (2.2 + 3.0 * math.min(slip_f, 1.5))
+        -- The rolling baseline scales with speed (0 parked -> 1 at ~14 m/s) so
+        -- parked/slow tyres cool toward ambient instead of the old constant
+        -- baseline holding them hot; throttle/handbrake/slide heat is unchanged
+        -- (a burnout still heats tyres while barely rolling).
+        local roll = clamp(spd / 14.0, 0.0, 1.0)
+        local qr = roll * 1.0 + thr * (2.2 + 3.0 * math.min(slip_f, 1.5))
             + hbk * 6.5 * (0.4 + 0.6 * clamp(spd / 12.0, 0.0, 1.0)) + slide * 0.6
-        local qf = 1.5 + 1.8 * math.min(slip_f, 1.5) * slide
+        local qf = roll * 1.5 + 1.8 * math.min(slip_f, 1.5) * slide
             + brk * 4.0 * clamp(spd / 20.0, 0.0, 1.0)
         local T = H.T
         local side = 0.10 * steer
@@ -214,13 +221,14 @@ end
 -- Scale the car's profile tyre targets (base = profile.grip_values) by the
 -- current axle heat factors and write only the fields that differ. With the
 -- model disabled the factors are 1.0, so this also restores the base values.
-H.apply = function(ctx: any, veh: any, base: any, force: boolean?): boolean
+H.apply = function(ctx: any, veh: any, base: any, force: boolean?, coast_rear: number?): boolean
     if type(base) ~= "table" then
         return true
     end
-    -- Heat off and these exact base values are already known to be live: skip
-    -- the 8-field read (the common case while the model is disabled).
-    if not force and not H.enabled and H.clean == true and H.base == base then
+    local cr = if type(coast_rear) == "number" and coast_rear == coast_rear then coast_rear else 1.0
+    -- Heat off, coast off and these exact base values are already known to be
+    -- live: skip the 8-field read (the common case while the model is disabled).
+    if not force and not H.enabled and H.clean == true and H.base == base and cr == H.last_cr then
         return true
     end
     H.base = base
@@ -248,10 +256,12 @@ H.apply = function(ctx: any, veh: any, base: any, force: boolean?): boolean
         end
     end
     add(FRONT, ff)
-    add(REAR, rf)
+    add(REAR, rf * cr)
     local hot_factor = ff ~= 1.0 or rf ~= 1.0
+    local coast_factor = cr ~= 1.0
     if #changed == 0 then
-        H.clean = (not H.enabled) or not hot_factor
+        H.clean = (not hot_factor) and not coast_factor
+        H.last_cr = cr
         return true
     end
     local rb = ctx.set_many(veh, changed, vals)
@@ -264,7 +274,8 @@ H.apply = function(ctx: any, veh: any, base: any, force: boolean?): boolean
             return false
         end
     end
-    H.clean = (not H.enabled) or not hot_factor
+    H.clean = (not hot_factor) and (cr == 1.0)
+    H.last_cr = cr
     return true
 end
 
@@ -298,6 +309,7 @@ H.leave = function(ctx: any, veh: any, hud: any)
     end
     H.base = nil
     H.clean = true
+    H.last_cr = 1.0
     H.T = { COLD, COLD, COLD, COLD }
     H.vkey = nil
     H.last_f, H.last_r = -1.0, -1.0

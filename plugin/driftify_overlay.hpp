@@ -450,6 +450,14 @@ enum class CardStyle {
     Notice,
     Trick,
     Tyres,
+    Leaderboard,
+};
+
+struct UiLbRow {
+    std::wstring rank;
+    std::wstring name;
+    std::wstring score;
+    bool me = false;
 };
 
 struct UiHudCard {
@@ -475,6 +483,13 @@ struct UiHudCard {
     std::wstring assist;
     // Tyre temperatures card (CardStyle::Tyres): FL, FR, RL, RR in deg C.
     float wheels[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // Leaderboard panel (CardStyle::Leaderboard): board title, your rank+score,
+    // live/cached status and top rows (rank / name / score / own-row flag).
+    std::wstring lb_board;
+    std::wstring lb_you;
+    std::wstring lb_status;
+    std::wstring lb_message;
+    std::vector<UiLbRow> lb_rows;
 };
 
 struct UiHudModel {
@@ -483,6 +498,7 @@ struct UiHudModel {
     UiHudCard notice;
     UiHudCard trick;
     UiHudCard tyres;
+    UiHudCard leaderboard;
 };
 
 inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
@@ -519,6 +535,25 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
                         card.wheels[i] = static_cast<float>(wh->arr[i].n);
             }
         }
+        card.lb_board = jstr(obj, "board");
+        card.lb_you = jstr(obj, "you");
+        card.lb_status = jstr(obj, "status");
+        card.lb_message = jstr(obj, "message");
+        card.lb_rows.clear();
+        if (const JVal* lrows = obj.find("rows")) {
+            if (lrows->type == JVal::Arr) {
+                for (const auto& rr : lrows->arr) {
+                    if (rr.type != JVal::Obj)
+                        continue;
+                    UiLbRow row;
+                    row.rank = jstr(rr, "r");
+                    row.name = jstr(rr, "n");
+                    row.score = jstr(rr, "s");
+                    row.me = jbool(rr, "me", false);
+                    card.lb_rows.push_back(std::move(row));
+                }
+            }
+        }
     };
     if (const JVal* d = root.find("drift"))
         parse_card(*d, m.drift);
@@ -530,6 +565,8 @@ inline bool parse_hud_json(const std::string& json_text, UiHudModel& out)
         parse_card(*t, m.trick);
     if (const JVal* ty = root.find("tyres"))
         parse_card(*ty, m.tyres);
+    if (const JVal* lb = root.find("leaderboard"))
+        parse_card(*lb, m.leaderboard);
     out = std::move(m);
     return true;
 }
@@ -702,7 +739,7 @@ private:
         UINT w = 0, h = 0;
         Microsoft::WRL::ComPtr<ID2D1RenderTarget> rt;
     };
-    CachedTarget target_cache_[4];
+    CachedTarget target_cache_[8];
     int target_next_ = 0;
 
     ID2D1RenderTarget* WicTarget(IWICBitmap* target, UINT w, UINT h)
@@ -712,7 +749,7 @@ private:
                 return c.rt.Get();
         }
         CachedTarget& slot = target_cache_[target_next_];
-        target_next_ = (target_next_ + 1) & 3;
+        target_next_ = (target_next_ + 1) & 7;
         slot.rt.Reset();
         slot.target = nullptr;
         slot.w = slot.h = 0;
@@ -873,8 +910,93 @@ private:
 
     // ------------------------------------------------------------------ hud card
 
+    // Right-edge leaderboard panel (CardStyle::Leaderboard), same visual style
+    // as the left menu panel and matching its height/vertical position.
+    void DrawLeaderboardCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a)
+    {
+        const float panel_r = 9.0f * s;
+        Round(rt, 0, 0, W, H, panel_r, Col(0x0A0C10, 0.88f, a));
+        RoundStroke(rt, 0.5f, 0.5f, W - 1.0f, H - 1.0f, panel_r, 1.0f * s, Col(0xFFFFFF, 0.13f, a));
+        const float pad = 26.0f * s;
+        const float inner_w = W - pad * 2.0f;
+        float y = 22.0f * s;
+        Text(rt, L"DRIFTIFY LEADERBOARD", pad, y, inner_w, 15.0f * s, 11.5f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x8E96A0, 0.95f, a));
+        // Live / cached status on the right of the eyebrow.
+        bool live = c.lb_status.rfind(L"LIVE", 0) == 0;
+        Text(rt, c.lb_status, pad, y, inner_w, 15.0f * s, 10.5f * s, 600,
+             DWRITE_TEXT_ALIGNMENT_TRAILING, Col(live ? 0x7FE0A2 : 0xF2B84B, 0.98f, a));
+        y += 18.0f * s;
+        Text(rt, c.lb_board, pad, y, inner_w, 38.0f * s, 27.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xF5F6F8, 1.0f, a));
+        y += 42.0f * s;
+        Fill(rt, pad, y, inner_w, 1.0f, Col(0xFFFFFF, 0.10f, a));
+        y += 14.0f * s;
+        // Your position and score at the top.
+        Text(rt, L"YOUR RANK", pad, y, inner_w, 15.0f * s, 11.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x8E96A0, 0.95f, a));
+        y += 16.0f * s;
+        Text(rt, c.lb_you, pad, y, inner_w, 34.0f * s, 21.0f * s, 700,
+             DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xF5F6F8, 1.0f, a));
+        y += 42.0f * s;
+        Fill(rt, pad, y, inner_w, 1.0f, Col(0xFFFFFF, 0.10f, a));
+        y += 10.0f * s;
+
+        // List: clipped above the admin message footer (or to the panel bottom).
+        const bool has_msg = !c.lb_message.empty();
+        const float foot_h = has_msg ? 74.0f * s : 0.0f;
+        const float list_top = y;
+        const float list_bottom = H - (has_msg ? foot_h + 4.0f * s : 16.0f * s);
+        if (list_bottom > list_top) {
+            rt->PushAxisAlignedClip(D2D1::RectF(0.0f, list_top, W, list_bottom),
+                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if (c.lb_rows.empty()) {
+                Text(rt, L"No scores yet - bank a drift!", pad, list_top + 18.0f * s, inner_w, 24.0f * s,
+                     14.0f * s, 400, DWRITE_TEXT_ALIGNMENT_CENTER, Col(0x8E96A0, 0.98f, a));
+            } else {
+                const float row_h = 36.0f * s;
+                const float rank_w = 48.0f * s;
+                float ry = list_top + 2.0f * s;
+                for (const auto& row : c.lb_rows) {
+                    if (ry + row_h > list_bottom + 0.5f)
+                        break;
+                    if (row.me) {
+                        Round(rt, pad - 8.0f * s, ry + 2.0f * s, inner_w + 16.0f * s, row_h - 4.0f * s,
+                              5.0f * s, Col(0xFFFFFF, 0.10f, a));
+                        Round(rt, pad - 8.0f * s, ry + 7.0f * s, 3.0f * s, row_h - 14.0f * s,
+                              1.5f * s, Col(0x7FE0A2, 0.98f, a));
+                    }
+                    const float text_y = ry + 7.0f * s;
+                    Text(rt, row.rank, pad, text_y, rank_w, 22.0f * s, 13.5f * s, 700,
+                         DWRITE_TEXT_ALIGNMENT_LEADING,
+                         Col(row.me ? 0x7FE0A2 : 0x8E96A0, 0.98f, a));
+                    Text(rt, row.name, pad + rank_w, text_y, inner_w - rank_w - 120.0f * s, 22.0f * s,
+                         15.0f * s, 600, DWRITE_TEXT_ALIGNMENT_LEADING,
+                         Col(row.me ? 0xFFFFFF : 0xE9EBEE, 0.98f, a));
+                    Text(rt, row.score, pad, text_y, inner_w, 22.0f * s, 14.0f * s, 700,
+                         DWRITE_TEXT_ALIGNMENT_TRAILING, Col(0xF5F6F8, 0.98f, a));
+                    ry += row_h;
+                }
+            }
+            rt->PopAxisAlignedClip();
+        }
+        if (has_msg) {
+            const float sep_y = H - foot_h;
+            Fill(rt, pad, sep_y, inner_w, 1.0f, Col(0xFFFFFF, 0.10f, a));
+            Text(rt, L"NOTICE", pad, sep_y + 8.0f * s, inner_w, 14.0f * s, 10.5f * s, 700,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(0x8E96A0, 0.95f, a));
+            Text(rt, c.lb_message, pad, sep_y + 22.0f * s, inner_w, 46.0f * s, 12.5f * s, 600,
+                 DWRITE_TEXT_ALIGNMENT_LEADING, Col(0xF2B84B, 0.98f, a), true,
+                 DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }
+
     void DrawCard(ID2D1RenderTarget* rt, const UiHudCard& c, float W, float H, float s, float a, CardStyle style)
     {
+        if (style == CardStyle::Leaderboard) {
+            DrawLeaderboardCard(rt, c, W, H, s, a);
+            return;
+        }
         if (style == CardStyle::Tyres) {
             DrawTyresCard(rt, c, W, H, s, a);
             return;
@@ -2087,6 +2209,24 @@ private:
                       static_cast<double>(c.wheels[1]), static_cast<double>(c.wheels[2]),
                       static_cast<double>(c.wheels[3]));
         s += wh;
+        s.push_back('|');
+        s += utf8_from_wide(c.lb_board);
+        s.push_back('|');
+        s += utf8_from_wide(c.lb_you);
+        s.push_back('|');
+        s += utf8_from_wide(c.lb_status);
+        s.push_back('|');
+        s += utf8_from_wide(c.lb_message);
+        for (const auto& row : c.lb_rows) {
+            s.push_back('|');
+            s += utf8_from_wide(row.rank);
+            s.push_back('\x1f');
+            s += utf8_from_wide(row.name);
+            s.push_back('\x1f');
+            s += utf8_from_wide(row.score);
+            s.push_back('\x1f');
+            s.push_back(row.me ? '1' : '0');
+        }
         return s;
     }
 
@@ -2217,6 +2357,8 @@ private:
             return "trick";
         case CardStyle::Tyres:
             return "tyres";
+        case CardStyle::Leaderboard:
+            return "leaderboard";
         case CardStyle::Drift:
         default:
             return "drift";
@@ -2229,7 +2371,7 @@ private:
         if (!renderer_.Init())
             return;
         UiHudModel incoming;
-        Pane drift, speed, notice, trick, tyres;
+        Pane drift, speed, notice, trick, tyres, leaderboard;
         drift.id = 0;
         drift.style = CardStyle::Drift;
         speed.id = 1;
@@ -2240,7 +2382,9 @@ private:
         trick.style = CardStyle::Trick;
         tyres.id = 4;
         tyres.style = CardStyle::Tyres;
-        Pane* const all_panes[5] = {&drift, &speed, &notice, &trick, &tyres};
+        leaderboard.id = 5;
+        leaderboard.style = CardStyle::Leaderboard;
+        Pane* const all_panes[6] = {&drift, &speed, &notice, &trick, &tyres, &leaderboard};
         bool have_last_active = false;
         bool last_active = false;
         uint64_t active_since = 0; // when the game last (re)gained the foreground
@@ -2255,8 +2399,8 @@ private:
                 if (has_incoming_) {
                     incoming = std::move(incoming_);
                     has_incoming_ = false;
-                    const UiHudCard* cards[5] = {&incoming.drift, &incoming.speed, &incoming.notice, &incoming.trick, &incoming.tyres};
-                    for (int i = 0; i < 5; ++i) {
+                    const UiHudCard* cards[6] = {&incoming.drift, &incoming.speed, &incoming.notice, &incoming.trick, &incoming.tyres, &incoming.leaderboard};
+                    for (int i = 0; i < 6; ++i) {
                         const std::string sig = CardSig(*cards[i]);
                         if (sig != all_panes[i]->sig) {
                             all_panes[i]->sig = sig;
@@ -2291,8 +2435,9 @@ private:
             const bool notice_vis = settled && notice.model.visible;
             const bool trick_vis = settled && trick.model.visible;
             const bool tyres_vis = settled && tyres.model.visible;
+            const bool leaderboard_vis = settled && leaderboard.model.visible;
 
-            if (!drift_vis && !speed_vis && !notice_vis && !trick_vis && !tyres_vis) {
+            if (!drift_vis && !speed_vis && !notice_vis && !trick_vis && !tyres_vis && !leaderboard_vis) {
                 for (Pane* p : all_panes)
                     if (p->shown)
                         ShowWindow(p->hwnd, SW_HIDE), p->shown = false;
@@ -2361,6 +2506,18 @@ private:
                 static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(margin) - static_cast<LONG>(tyres_w)),
                 static_cast<LONG>(gw.origin.y + gw.size.cy - std::lround(margin) - tyres_up)};
             render_pane(tyres, tyres.model, tyres_w, tyres_h, tyres_pos);
+
+            // Leaderboard panel: right edge, same size/vertical position as the
+            // left menu panel (shown only while the Club tab is open).
+            const float lb_margin = 26.0f * s;
+            const float lb_panel_w = std::min(440.0f * s, sw - lb_margin * 2.0f);
+            const float lb_panel_h = std::min(820.0f * s, sh - lb_margin * 2.0f);
+            const UINT lb_w = static_cast<UINT>(std::lround(lb_panel_w));
+            const UINT lb_h = static_cast<UINT>(std::lround(lb_panel_h));
+            const POINT lb_pos{
+                static_cast<LONG>(gw.origin.x + gw.size.cx - std::lround(lb_margin) - static_cast<LONG>(lb_w)),
+                static_cast<LONG>(gw.origin.y + std::lround((sh - lb_panel_h) * 0.5f))};
+            render_pane(leaderboard, leaderboard.model, lb_w, lb_h, lb_pos);
 
             // Startup / update notice: top-centre, same top margin as the drift card.
             const UINT notice_w = static_cast<UINT>(std::lround(540.0f * s));

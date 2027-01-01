@@ -41,6 +41,31 @@ local KEY_NAMES: { string } = {
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
 }
 
+-- Controller combos for the checkpoint hotkeys: 2 buttons held at the same
+-- time (same style as the menu shortcut, e.g. LB + D-Pad Right). Index 1 is
+-- "Off" (unbound). Combos used by the Driftify menu/tune shortcuts are skipped
+-- when cycling (ctx.reserved_pad).
+local PAD_COMBOS: { { label: string, pad: { string } } } = {
+    { label = "Off", pad = {} },
+    { label = "LB + D-Pad Up", pad = { "LB", "DPAD_UP" } },
+    { label = "LB + D-Pad Right", pad = { "LB", "DPAD_RIGHT" } },
+    { label = "LB + D-Pad Down", pad = { "LB", "DPAD_DOWN" } },
+    { label = "LB + D-Pad Left", pad = { "LB", "DPAD_LEFT" } },
+    { label = "RB + D-Pad Up", pad = { "RB", "DPAD_UP" } },
+    { label = "RB + D-Pad Right", pad = { "RB", "DPAD_RIGHT" } },
+    { label = "RB + D-Pad Down", pad = { "RB", "DPAD_DOWN" } },
+    { label = "RB + D-Pad Left", pad = { "RB", "DPAD_LEFT" } },
+    { label = "LS + RS", pad = { "LS", "RS" } },
+    { label = "LB + A", pad = { "LB", "A" } },
+    { label = "RB + A", pad = { "RB", "A" } },
+    { label = "LB + B", pad = { "LB", "B" } },
+    { label = "RB + B", pad = { "RB", "B" } },
+    { label = "LB + X", pad = { "LB", "X" } },
+    { label = "RB + X", pad = { "RB", "X" } },
+    { label = "LB + Y", pad = { "LB", "Y" } },
+    { label = "RB + Y", pad = { "RB", "Y" } },
+}
+
 local ctx: any = nil
 local clock = 0.0
 
@@ -49,6 +74,8 @@ local custom: { any } = {}
 local checkpoint: any = nil
 local bind_set = ""
 local bind_return = ""
+local bind_set_pad = 1 -- index into PAD_COMBOS (1 = Off)
+local bind_return_pad = 1
 
 -- Menu rows (built once, mutated by sync_* so hidden spots stay out of the list)
 local rows_misc: { [string]: any } = {}
@@ -71,7 +98,8 @@ local W = {
 -- ---------------------------------------------------------------------------
 
 local function save_state()
-    local data: any = { spots = {}, bind_set = bind_set, bind_return = bind_return }
+    local data: any = { spots = {}, bind_set = bind_set, bind_return = bind_return,
+        bind_set_pad = bind_set_pad, bind_return_pad = bind_return_pad }
     for _, s in ipairs(custom) do
         table.insert(data.spots, { name = s.name, x = s.x, y = s.y, z = s.z, h = s.h })
     end
@@ -112,6 +140,12 @@ local function load_state()
     end
     if type(t.bind_return) == "string" then
         bind_return = if t.bind_return == "" or t.bind_return == "Unbound" then "" else tostring(t.bind_return)
+    end
+    if type(t.bind_set_pad) == "number" and t.bind_set_pad == t.bind_set_pad then
+        bind_set_pad = math.clamp(math.floor(t.bind_set_pad), 1, #PAD_COMBOS)
+    end
+    if type(t.bind_return_pad) == "number" and t.bind_return_pad == t.bind_return_pad then
+        bind_return_pad = math.clamp(math.floor(t.bind_return_pad), 1, #PAD_COMBOS)
     end
 end
 
@@ -349,6 +383,37 @@ local function sync_bind_rows()
         row.badge = if capture_target == "return" then "Press key..."
             elseif bind_return ~= "" then bind_return else "Unbound"
     end
+    row = rows_misc.bind_set_pad
+    if row ~= nil then
+        local c = PAD_COMBOS[bind_set_pad]
+        row.badge = if c ~= nil and #c.pad > 0 then c.label else "Unbound"
+    end
+    row = rows_misc.bind_ret_pad
+    if row ~= nil then
+        local c = PAD_COMBOS[bind_return_pad]
+        row.badge = if c ~= nil and #c.pad > 0 then c.label else "Unbound"
+    end
+end
+
+-- Cycle to the next controller combo, skipping the other checkpoint's combo and
+-- any combo reserved by the Driftify menu/tune shortcuts (ctx.reserved_pad).
+local function cycle_pad(cur: number, other: number): number
+    local n = #PAD_COMBOS
+    local idx = cur
+    for _ = 1, n do
+        idx = (idx % n) + 1
+        local taken = idx == other
+        if not taken and ctx ~= nil and type(ctx.reserved_pad) == "function" then
+            local c = PAD_COMBOS[idx]
+            if c ~= nil and #c.pad > 0 and ctx.reserved_pad(c.pad) == true then
+                taken = true
+            end
+        end
+        if not taken then
+            return idx
+        end
+    end
+    return cur
 end
 
 local function sync_checkpoint_rows()
@@ -430,14 +495,34 @@ function T.make_rows(): { any }
         arm_capture("return")
     end, { id = "tp_bind_ret", badge = "Unbound", desc = "Accept, then press a key to bind Return to checkpoint. Default Unbound." })
 
+    rows_misc.bind_set_pad = ui.action("Set checkpoint pad", function()
+        bind_set_pad = cycle_pad(bind_set_pad, bind_return_pad)
+        save_state()
+        sync_bind_rows()
+        local c = PAD_COMBOS[bind_set_pad]
+        ctx.status("Set checkpoint pad: " .. ((c and c.label) or "Off"))
+    end, { id = "tp_bind_set_pad", badge = "Unbound",
+           desc = "Controller combo (2 buttons held together) to set the checkpoint. Press to cycle; Off = unbound." })
+
+    rows_misc.bind_ret_pad = ui.action("Return checkpoint pad", function()
+        bind_return_pad = cycle_pad(bind_return_pad, bind_set_pad)
+        save_state()
+        sync_bind_rows()
+        local c = PAD_COMBOS[bind_return_pad]
+        ctx.status("Return checkpoint pad: " .. ((c and c.label) or "Off"))
+    end, { id = "tp_bind_ret_pad", badge = "Unbound",
+           desc = "Controller combo (2 buttons held together) to return to the checkpoint. Press to cycle; Off = unbound." })
+
     rows_misc.clear = ui.action("Clear checkpoint keys", function()
         capture_target = nil
         bind_set = ""
         bind_return = ""
+        bind_set_pad = 1
+        bind_return_pad = 1
         save_state()
         sync_bind_rows()
         ctx.status("Checkpoint keys cleared (Unbound)")
-    end, { id = "tp_bind_clear", badge = "", desc = "Unbind both checkpoint hotkeys." })
+    end, { id = "tp_bind_clear", badge = "", desc = "Unbind both checkpoint hotkeys (keyboard + controller)." })
 
     rows_misc.save = ui.action("Save current spot...", function()
         ui.keyboard({
@@ -455,6 +540,8 @@ function T.make_rows(): { any }
     table.insert(rows, rows_misc.ret_one)
     table.insert(rows, rows_misc.bind_set)
     table.insert(rows, rows_misc.bind_ret)
+    table.insert(rows, rows_misc.bind_set_pad)
+    table.insert(rows, rows_misc.bind_ret_pad)
     table.insert(rows, rows_misc.clear)
 
     table.insert(rows, ui.header("DRIFT SPOTS"))
@@ -581,19 +668,46 @@ function T.tick(dt: number, menu_open: boolean)
         end
     end
 
-    -- Hotkeys (only while the menu is closed)
-    if not menu_open and capture_target == nil and can_poll then
-        if bind_set ~= "" then
+    -- Hotkeys (only while the menu is closed).
+    -- Controller combos (2 buttons held together) use UI.input.combo, which is
+    -- edge-triggered and polled every tick so its held state stays fresh; the
+    -- action only fires when the menu is closed and no key capture is armed.
+    local set_pad_hit = false
+    local ret_pad_hit = false
+    local uic = ctx.ui ~= nil and ctx.ui.input or nil
+    local combo_fn = if type(uic) == "table" then uic.combo else nil
+    if type(combo_fn) == "function" then
+        local cset = PAD_COMBOS[bind_set_pad]
+        if cset ~= nil and #cset.pad > 0 then
+            local ok, hit = pcall(combo_fn, "tp_set_pad", nil, cset.pad)
+            set_pad_hit = ok and hit == true
+        end
+        local cret = PAD_COMBOS[bind_return_pad]
+        if cret ~= nil and #cret.pad > 0 then
+            local ok, hit = pcall(combo_fn, "tp_ret_pad", nil, cret.pad)
+            ret_pad_hit = ok and hit == true
+        end
+    end
+    if not menu_open and capture_target == nil then
+        local set_hit = set_pad_hit
+        if can_poll and bind_set ~= "" then
             local ok, hit = pcall(inp.just_pressed, bind_set)
             if ok and hit == true then
-                T.set_checkpoint(true)
+                set_hit = true
             end
         end
-        if bind_return ~= "" then
+        if set_hit then
+            T.set_checkpoint(true)
+        end
+        local ret_hit = ret_pad_hit
+        if can_poll and bind_return ~= "" then
             local ok, hit = pcall(inp.just_pressed, bind_return)
             if ok and hit == true then
-                T.return_to_checkpoint()
+                ret_hit = true
             end
+        end
+        if ret_hit then
+            T.return_to_checkpoint()
         end
     end
 
