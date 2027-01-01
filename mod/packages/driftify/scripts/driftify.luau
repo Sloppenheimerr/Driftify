@@ -1,5 +1,5 @@
 --!strict
--- driftify.luau v0.6.2 (VISE / GTA VI 1.0.2.1)
+-- driftify.luau v0.6.5 (VISE / GTA VI 1.0.2.1)
 -- Per-car tiered Drift & Handling upgrades, Direct2D side-menu GUI, live car
 -- stats, editable prices, and debug probes.
 --
@@ -163,6 +163,7 @@ local CFG = {
     options_on_v3 = true, -- migration flag (old saves lack it and get defaults turned on once)
     scoring_setup_decided = false, -- first-run startup question: drift scoring + HUD on or off
     debug_log = false, -- ON: log the detailed WRITE/STOCK field dumps (diagnostics)
+    tier_free = false, -- Options toggle: ignore bought tiers and use F6 sliders only
     -- Global custom drivetrain switch (Options toggle). OFF = stock gearbox;
     -- also auto-paused while Kerosene's drivetrain is active.
     drive_enabled = false,
@@ -422,7 +423,13 @@ end
 
 SLIDE.value_of = function(car_key: string?, tiers: { [string]: number }?, d: any): number
     local ov = SLIDE.override_of(car_key, d.id)
-    return if ov ~= nil then ov else SLIDE.tier_value(d, tiers)
+    if ov ~= nil then
+        return ov
+    end
+    if CFG.tier_free == true then
+        return d.default
+    end
+    return SLIDE.tier_value(d, tiers)
 end
 
 SLIDE.has = function(car_key: string?): boolean
@@ -549,6 +556,11 @@ local Profile: any = require("@/drift/profile")
 local PROFILE_CTX = { stock = STOCK, cfg = CFG, upgrades = UPGRADES, slide = SLIDE, grip_sets = GRIP_SETS,
     sliders = Sliders, upgrades_data = Upgrades, susp = Susp }
 local function profile_from_tiers(car_key: string?, model_hex: string?, tiers: { [string]: number }, no_options: boolean?): { [string]: any }
+    -- Tier-free tuning: ignore purchased/progression tiers and use only the
+    -- per-car F6 slider overrides (the Drift Kit slider still works).
+    if not no_options and CFG.tier_free == true then
+        return Profile.build(PROFILE_CTX, car_key, model_hex, {}, no_options)
+    end
     return Profile.build(PROFILE_CTX, car_key, model_hex, tiers, no_options)
 end
 local club_elapsed = 0.0
@@ -757,6 +769,7 @@ local function save_cfg()
         hud_full = CFG.hud_full, options_on_v3 = CFG.options_on_v3,
         scoring_setup_decided = CFG.scoring_setup_decided,
         debug_log = CFG.debug_log,
+        tier_free = CFG.tier_free,
         drive_enabled = CFG.drive_enabled,
         shift_up_key = CFG.shift_up_key, shift_down_key = CFG.shift_down_key,
         shift_up_pad = CFG.shift_up_pad, shift_down_pad = CFG.shift_down_pad,
@@ -862,6 +875,9 @@ local function load_cfg()
     end
     if type(t.debug_log) == "boolean" then
         CFG.debug_log = t.debug_log
+    end
+    if type(t.tier_free) == "boolean" then
+        CFG.tier_free = t.tier_free
     end
     if type(t.drive_enabled) == "boolean" then
         CFG.drive_enabled = t.drive_enabled
@@ -1625,6 +1641,36 @@ local function grip_core_level(veh: any): number
     return lv
 end
 
+-- Fill body/aero stock fields added in plugin 0.3.10 into older saved stocks
+-- (only when the loaded plugin actually exposes them).
+local function backfill_body_fields(veh: any, stock: any): boolean
+    if type(stock) ~= "table" then
+        return false
+    end
+    local missing: { string } = {}
+    for _, name in ipairs(Fields.BODY_FIELDS) do
+        if type(stock[name]) ~= "number" then
+            missing[#missing + 1] = name
+        end
+    end
+    if #missing == 0 then
+        return false
+    end
+    local vals = CFG.get_handling_many(veh, missing)
+    if vals == nil or vals.fMass == nil then
+        return false
+    end
+    local changed = false
+    for _, name in ipairs(missing) do
+        local v = vals[name]
+        if type(v) == "number" then
+            stock[name] = v
+            changed = true
+        end
+    end
+    return changed
+end
+
 local function capture_stock(veh: any, model_hex: string?, car_key: string?)
     if model_hex == nil then
         return
@@ -1636,8 +1682,13 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
     if existing ~= nil then
         local incomplete = (existing :: any)._grip_incomplete == 1
         if not (incomplete and grip_core_level(veh) >= 2) then
-            -- Older saved stocks predate newer fields: fill them in (drift/susp.luau).
-            if Susp.backfill(CFG.get_handling_many, veh, existing) then
+            -- Older saved stocks predate newer fields: fill them in (drift/susp.luau
+            -- + body/aero fields from plugin 0.3.10).
+            local changed = Susp.backfill(CFG.get_handling_many, veh, existing)
+            if backfill_body_fields(veh, existing) then
+                changed = true
+            end
+            if changed then
                 save_stock()
             end
             return
@@ -1653,6 +1704,7 @@ local function capture_stock(veh: any, model_hex: string?, car_key: string?)
                 end
             end
             Susp.backfill(CFG.get_handling_many, veh, copy)
+            backfill_body_fields(veh, copy)
             STOCK[key] = copy
             save_stock()
             return
@@ -2818,6 +2870,22 @@ local function apply_profile(veh: any, p: { [string]: any }, model_hex: string?)
     end
     plan("fFinalDriveRatio", fd_field, 0.1, 20.0)
 
+    -- Body/aero fields (plugin 0.3.10): only plan when the loaded plugin
+    -- exposes the body block, so older plugins keep working unchanged.
+    if live_get("fMass") ~= nil then
+        plan("fMass", p.mass, 0.1, 200000.0)
+        plan("fInitialDragCoeff", p.drag_coeff, 0.0, 100.0)
+        plan("fCentreOfMassX", p.com_x, -20.0, 20.0)
+        plan("fCentreOfMassY", p.com_y, -20.0, 20.0)
+        plan("fCentreOfMassZ", p.com_z, -20.0, 20.0)
+        plan("fInertiaMultiplierX", p.inertia_x, 0.1, 10.0)
+        plan("fInertiaMultiplierY", p.inertia_y, 0.1, 10.0)
+        plan("fInertiaMultiplierZ", p.inertia_z, 0.1, 10.0)
+        if live_get("fDownforceModifier") ~= nil then
+            plan("fDownforceModifier", p.downforce_modifier, -100.0, 100.0)
+        end
+    end
+
     if #order > 0 then
         local wl: { string } = {}
         for _, name in ipairs(order) do
@@ -2949,10 +3017,11 @@ local function apply_for_current(veh: any, mh: string, vkey: string, reason: str
         mkey = menu_key(veh, mh)
         CFG.cur_mkey = mkey
     end
+    local tier_eff = if CFG.tier_free == true then {} else tiers
     local prof = profile_from_tiers(mkey, mh, tiers)
     DRIVE.layout = DRIVE.layout_of(prof.drive_bias)
-    local fd_mult = final_drive_mult_of(tiers, mkey)
-    local ts_factor = top_speed_factor_of(tiers, mkey)
+    local fd_mult = final_drive_mult_of(tier_eff, mkey)
+    local ts_factor = top_speed_factor_of(tier_eff, mkey)
     local had_drift = get_slot_item(veh, RACE_PREP_SLOT) == DRIFT_ITEM or DRIFT_ADDED[mkey] == true
     local okn, total, mism = apply_and_log(veh, prof, reason, mh)
     if prof.drift_item == true and not had_drift then
@@ -3234,7 +3303,8 @@ local function sync_ui_from_tiers()
     local total = total_tiers(tiers)
     Coast.sync(CFG.cur_mkey)
     local car_text = if mh == nil then "Not in a vehicle"
-        else string.format("%s  %d/%d", if name == mh then mh else name, total, #UPGRADES * MAX_TIER)
+        else string.format("%s  %d/%d%s", if name == mh then mh else name, total, #UPGRADES * MAX_TIER,
+            if CFG.tier_free == true then "  TIER-FREE (F6 sliders)" else "")
 
     for _, lst in ipairs({ list_drift, list_handling }) do
         if lst ~= nil then
@@ -3245,14 +3315,20 @@ local function sync_ui_from_tiers()
         end
     end
 
+    local tier_free = CFG.tier_free == true
     for _, u in ipairs(UPGRADES) do
         local r = tier_row_by_id(u.id)
         local lvl = tiers[u.id] or 0
         if r ~= nil then
             r.label = u.short
-            r.disabled = u.broken == true
-            r.badge = if u.broken then "BROKEN" elseif lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1))
-            r.desc = u.desc
+            r.disabled = u.broken == true or tier_free
+            if tier_free then
+                r.badge = "Tier-free"
+                r.desc = "Tier-free tuning is ON: use the F6 Sliders. Turn it off in Options to buy/use tiers again."
+            else
+                r.badge = if u.broken then "BROKEN" elseif lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1))
+                r.desc = u.desc
+            end
         end
     end
     if CFG.traction_menu ~= nil then
@@ -3437,6 +3513,11 @@ end
 -- Actions
 
 local function buy_tier(u: Upgrade)
+    if CFG.tier_free == true then
+        set_status("Tier-free tuning is ON: use F6 Sliders (Options > Tier-free tuning)")
+        popup("Tier-free tuning", "Tiers are bypassed while Tier-free tuning is ON. Use the F6 Sliders, or turn the option off in Options.")
+        return
+    end
     if u.broken then
         set_status(string.format("%s is BROKEN in this build", u.short))
         popup("Broken upgrade", u.label .. " is broken in this build (disabled until fixed).")
@@ -3605,9 +3686,9 @@ local function make_tier_rows(tab: string): { any }
                 buy_tier(u)
             end, {
                 id = u.id,
-                badge = if u.broken then "BROKEN" elseif lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1)),
-                desc = u.desc,
-                disabled = u.broken == true,
+                badge = if CFG.tier_free == true then "Tier-free" elseif u.broken then "BROKEN" elseif lvl >= MAX_TIER then "MAX" else string.format("T%d/3 %s", lvl, stage_badge(u.id, lvl + 1)),
+                desc = if CFG.tier_free == true then "Tier-free tuning is ON: use the F6 Sliders." else u.desc,
+                disabled = u.broken == true or CFG.tier_free == true,
             }))
         end
     end
@@ -3764,6 +3845,30 @@ local function make_options_menu(): any
         save_cfg()
         set_status("Debug logging " .. (if on then "ON" else "OFF"))
     end, { id = "debug_log", desc = "ON: detailed WRITE/STOCK field dumps in the log (diagnostics). OFF: quieter." })
+    local tier_free_row = UI.toggle("Tier-free tuning", CFG.tier_free, function(on: boolean)
+        CFG.tier_free = on
+        save_cfg()
+        local veh = get_current_vehicle()
+        local mh = if veh ~= nil then get_model_hex(veh) else nil
+        if veh ~= nil and mh ~= nil then
+            local vkey = veh_key(veh)
+            local mkey = menu_key(veh, mh)
+            CFG.cur_mkey = mkey
+            capture_stock(veh, mh, mkey)
+            local okn, total, mism = apply_for_current(veh, mh, vkey, "TIER_FREE")
+            sync_ui_from_tiers()
+            CFG.sync_sliders_ui()
+            refresh_stats(veh)
+            if #mism == 0 then
+                set_status(string.format("Tier-free tuning %s (%d/%d)", if on then "ON: F6 sliders only" else "OFF: tiers active", okn, total))
+            else
+                set_status(string.format("Tier-free tuning %s: %d failed", if on then "ON" else "OFF", #mism))
+            end
+        else
+            sync_ui_from_tiers()
+            set_status("Tier-free tuning " .. (if on then "ON: F6 sliders only" else "OFF: tiers active"))
+        end
+    end, { id = "tier_free", desc = "ON: ignore bought tiers; tune everything with the F6 Sliders. OFF: normal tier system." })
     local drive_row = UI.toggle("Custom drivetrain", CFG.drive_enabled, function(on: boolean)
         CFG.drive_enabled = on
         save_cfg()
@@ -3780,7 +3885,7 @@ local function make_options_menu(): any
     CFG.ui_opts = {
         disable_all = disable_all_row, scoring = scoring_row, speedo = speedo_row,
         drift_meter = drift_meter_row, hud_full = hud_full_row, debug = debug_log_row,
-        heat = heat_row, drive = drive_row,
+        tier_free = tier_free_row, heat = heat_row, drive = drive_row,
     }
     -- Diagnostics: one-button self-test (filled in after the modules are set up).
     local diag_menu = UI.menu("Diagnostics", {
@@ -3802,7 +3907,7 @@ local function make_options_menu(): any
         UI.info("Game natives", "-", { id = "diag_native", desc = "PAD input + entity velocity/forward natives used by scoring." }),
         UI.info("Storage", "-", { id = "diag_storage", desc = "vise.storage write/read round-trip." }),
         UI.info("Modules", "-", { id = "diag_modules", desc = "All Driftify Luau modules loaded with their key functions." }),
-        UI.info("Mod Shop", "-", { id = "diag_modshop", desc = "VISE has the 42 Driftify parts registered. NOTE: the in-game Mod Shop page itself does not show the Driftify option (known issue) - buy upgrades from the F5 menu." }),
+        UI.info("Mod Shop", "-", { id = "diag_modshop", desc = "VISE has the 42 Driftify parts registered (explicit 213-model manifest for the in-game Driftify tab)." }),
         UI.info("Leaderboard", "-", { id = "diag_lb", desc = "Leaderboard client loaded and the lb RPC bridge answering." }),
         UI.info("Scoring", "-", { id = "diag_score", desc = "Standard scoring config present and multiplier math correct." }),
     })
@@ -3819,6 +3924,7 @@ local function make_options_menu(): any
         speedo_row,
         drift_meter_row,
         hud_full_row,
+        tier_free_row,
         debug_log_row,
         UI.submenu("Diagnostics", diag_menu, {
             id = "diagnostics",
@@ -3884,6 +3990,7 @@ CFG.sync_options_ui = function()
         if o.drift_meter ~= nil then o.drift_meter.value = CFG.drift_meter == true end
         if o.hud_full ~= nil then o.hud_full.value = CFG.hud_full == true end
         if o.debug ~= nil then o.debug.value = CFG.debug_log == true end
+        if o.tier_free ~= nil then o.tier_free.value = CFG.tier_free == true end
         if o.heat ~= nil then o.heat.value = Heat.enabled == true end
         if o.drive ~= nil then o.drive.value = CFG.drive_enabled == true end
     end
@@ -4988,7 +5095,8 @@ CFG.on_slider_change = function(d: any, v: number)
         current_model_hex = mh
     end
     local ov = CFG.slider_overrides[mkey] or {}
-    if math.abs(val - SLIDE.tier_value(d, CUR_TIERS)) <= d.step * 0.51 then
+    local base_val = if CFG.tier_free == true then d.default else SLIDE.tier_value(d, CUR_TIERS)
+    if math.abs(val - base_val) <= d.step * 0.51 then
         ov[d.id] = nil
     else
         ov[d.id] = val
@@ -5347,7 +5455,7 @@ HUD.boot = {
     update = nil,
     update_pending = false,
     update_shown = false,
-    version = "0.6.2",
+    version = "0.6.5",
     facts = {
         core_ok = false, core_ver = "",
         lab_ok = 0, lab_fail = 0,
@@ -5579,7 +5687,7 @@ vise.on_tick(function(dt: number)
         refresh_price_ui()
         local lab_ok, lab_fail = register_shop_labels()
         shop_labels_done = lab_fail == 0
-        vise.log(string.format("[driftify] Loaded v0.6.2 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
+        vise.log(string.format("[driftify] Loaded v0.6.5 (per-vehicle tiered upgrades v5, F5, stock-VISE core plugin RPC) shop_labels ok=%d fail=%d", lab_ok, lab_fail))
         -- Log the state of the in-game mod shop page (declarative ModShop engine).
         local ms_parts = 0
         local ms_ready = false
@@ -5745,12 +5853,13 @@ vise.on_tick(function(dt: number)
                 local cached_apply = false
                 local expected: any = nil
                 local custom_sl = SLIDE.has(mkey)
+                local tier_eff = if CFG.tier_free == true then {} else eff
                 if DRIVE.applied_vk[mkey] == vk and APPLIED_TIERS[mkey] ~= nil
                     and same_tiers(APPLIED_TIERS[mkey], eff)
                     and SLIDE.same(FD.sliders[mkey], CFG.slider_overrides[mkey])
                     and DRIVE.applied_front[mkey] == CFG.front_grips[mkey]
                     and DRIVE.applied_layout[mkey] == CFG.drive_layouts[mkey]
-                    and (has_tiers(eff) or custom_sl or fg_custom or dl_val ~= nil) then
+                    and (has_tiers(tier_eff) or custom_sl or fg_custom or dl_val ~= nil) then
                     expected = profile_from_tiers(mkey, mh, eff)
                     local live_power = get_handling(veh, "fCheatPowerIncrease")
                     local power_ok = live_power ~= nil and (close_enough(live_power, expected.power)
@@ -5761,24 +5870,24 @@ vise.on_tick(function(dt: number)
                     end
                 end
                 if cached_apply then
-                    local fd_mult = final_drive_mult_of(eff, mkey)
-                    local ts_factor = top_speed_factor_of(eff, mkey)
+                    local fd_mult = final_drive_mult_of(tier_eff, mkey)
+                    local ts_factor = top_speed_factor_of(tier_eff, mkey)
                     FD.mult[vk] = fd_mult
                     FD.target[vk] = if fd_mult > 1.0 or ts_factor > 1.0 + 1e-6 then expected.final_drive else nil
                     FD.base[vk] = expected.final_drive
                     CFG.fd_arm(veh, FD.target[vk])
-                    if has_tiers(eff) then
-                        set_status(string.format("%s %d/%d cached", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER))
+                    if has_tiers(tier_eff) then
+                        set_status(string.format("%s %d/%d cached", vehicle_display_name(mh), total_tiers(tier_eff), #UPGRADES * MAX_TIER))
                     elseif custom_sl then
                         set_status(string.format("%s custom tune cached", vehicle_display_name(mh)))
                     else
                         set_status("Grip Balance cached")
                     end
                     vise.log(string.format("[driftify] SKIP_APPLY model=%s (same instance, same profile)", tostring(mh)))
-                elseif (has_tiers(eff) or custom_sl) and (shop_any or CFG.auto_apply) then
+                elseif (has_tiers(tier_eff) or custom_sl) and (shop_any or CFG.auto_apply) then
                     local okn, total, mism = apply_for_current(veh, mh, vk, if shop_any then "SHOP_APPLY" else "AUTO_APPLY")
                     if #mism == 0 then
-                        set_status(string.format("%s %d/%d applied %d/%d", vehicle_display_name(mh), total_tiers(eff), #UPGRADES * MAX_TIER, okn, total))
+                        set_status(string.format("%s %d/%d applied %d/%d", vehicle_display_name(mh), total_tiers(tier_eff), #UPGRADES * MAX_TIER, okn, total))
                     else
                         set_status(string.format("%s %d/%d, %d failed", vehicle_display_name(mh), okn, total, #mism))
                     end

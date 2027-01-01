@@ -36,6 +36,15 @@ P.build = function(ctx: any, car_key: string?, model_hex: string?, tiers: { [str
     local s_handbrake = stock_num(stock, "fHandBrakeForce", 0.7)
     local s_deform = stock_num(stock, "fDeformationScale", 1.0)
     local s_traction_bias = stock_num(stock, "fTractionBias", 0.5)
+    local s_mass = stock_num(stock, "fMass", 1500.0)
+    local s_drag = stock_num(stock, "fInitialDragCoeff", 0.00055)
+    local s_com_x = stock_num(stock, "fCentreOfMassX", 0.0)
+    local s_com_y = stock_num(stock, "fCentreOfMassY", 0.0)
+    local s_com_z = stock_num(stock, "fCentreOfMassZ", 0.1)
+    local s_inertia_x = stock_num(stock, "fInertiaMultiplierX", 1.0)
+    local s_inertia_y = stock_num(stock, "fInertiaMultiplierY", 1.0)
+    local s_inertia_z = stock_num(stock, "fInertiaMultiplierZ", 1.0)
+    local s_downforce = stock_num(stock, "fDownforceModifier", 0.0)
     local s_grip: { [string]: number } = {}
     for _, name in ipairs(GRIP_SETS.all) do
         s_grip[name] = stock_num(stock, name, GRIP_SETS.defaults[name] or 0.30)
@@ -60,6 +69,16 @@ P.build = function(ctx: any, car_key: string?, model_hex: string?, tiers: { [str
         susp_mult = 1.0,
         brake_bias_mult = 1.0,
         low_speed_traction = s_traction,
+        mass_mult = 1.0,
+        drag_mult = 1.0,
+        com_x_offset = 0.0,
+        com_y_offset = 0.0,
+        com_z_offset = 0.0,
+        inertia_x_mult = 1.0,
+        inertia_y_mult = 1.0,
+        inertia_z_mult = 1.0,
+        downforce_mult = 1.0,
+        downforce_offset = 0.0,
     }
 
     for _, u in ipairs(UPGRADES) do
@@ -99,6 +118,16 @@ P.build = function(ctx: any, car_key: string?, model_hex: string?, tiers: { [str
                 p.handbrake_mult = p.handbrake_mult * ov
             elseif d.id == "chassis" then
                 p.deform_mult = p.deform_mult * ov
+            elseif d.id == "drift_mass" then
+                p.mass_mult = p.mass_mult * ov
+            elseif d.id == "drift_drag" then
+                p.drag_mult = p.drag_mult * ov
+            elseif d.id == "drift_com_z" then
+                p.com_z_offset = p.com_z_offset + ov
+            elseif d.id == "drift_inertia_z" then
+                p.inertia_z_mult = p.inertia_z_mult * ov
+            elseif d.id == "drift_downforce" then
+                p.downforce_offset = p.downforce_offset + ov
             end
         elseif lvl > 0 then
             for k, v in pairs(u.stages[lvl]) do
@@ -106,12 +135,60 @@ P.build = function(ctx: any, car_key: string?, model_hex: string?, tiers: { [str
                     or k == "traction_loss_mult" or k == "final_drive_mult"
                     or k == "brake_mult" or k == "handbrake_mult" or k == "deform_mult"
                     or k == "grip_mult" or k == "rear_grip_mult" or k == "front_grip_mult"
-                    or k == "steer_mult" or k == "susp_mult" or k == "brake_bias_mult" then
+                    or k == "steer_mult" or k == "susp_mult" or k == "brake_bias_mult"
+                    or k == "mass_mult" or k == "drag_mult"
+                    or k == "inertia_x_mult" or k == "inertia_y_mult" or k == "inertia_z_mult"
+                    or k == "downforce_mult" then
                     p[k] = p[k] * v
+                elseif k == "com_x_offset" or k == "com_y_offset" or k == "com_z_offset"
+                    or k == "downforce_offset" then
+                    p[k] = p[k] + v
                 else
                     p[k] = v
                 end
             end
+        end
+    end
+
+    -- F6 custom sliders for the body/aero fields (plugin 0.3.10). Multiplier
+    -- sliders replace the Drift Kit value (same rule as the other upgrades);
+    -- CoM height and downforce are offsets added on top of the kit.
+    if not no_options then
+        local ov_mass = SLIDE.override_of(car_key, "drift_mass")
+        if ov_mass ~= nil then
+            p.mass_mult = ov_mass
+        end
+        local ov_drag = SLIDE.override_of(car_key, "drift_drag")
+        if ov_drag ~= nil then
+            p.drag_mult = ov_drag
+        end
+        local ov_com_x = SLIDE.override_of(car_key, "drift_com_x")
+        if ov_com_x ~= nil then
+            p.com_x_offset = p.com_x_offset + ov_com_x
+        end
+        local ov_com_y = SLIDE.override_of(car_key, "drift_com_y")
+        if ov_com_y ~= nil then
+            p.com_y_offset = p.com_y_offset + ov_com_y
+        end
+        local ov_com_z = SLIDE.override_of(car_key, "drift_com_z")
+        if ov_com_z ~= nil then
+            p.com_z_offset = p.com_z_offset + ov_com_z
+        end
+        local ov_inertia_x = SLIDE.override_of(car_key, "drift_inertia_x")
+        if ov_inertia_x ~= nil then
+            p.inertia_x_mult = ov_inertia_x
+        end
+        local ov_inertia_y = SLIDE.override_of(car_key, "drift_inertia_y")
+        if ov_inertia_y ~= nil then
+            p.inertia_y_mult = ov_inertia_y
+        end
+        local ov_inertia_z = SLIDE.override_of(car_key, "drift_inertia_z")
+        if ov_inertia_z ~= nil then
+            p.inertia_z_mult = ov_inertia_z
+        end
+        local ov_downforce = SLIDE.override_of(car_key, "drift_downforce")
+        if ov_downforce ~= nil then
+            p.downforce_offset = p.downforce_offset + ov_downforce
         end
     end
 
@@ -171,6 +248,17 @@ P.build = function(ctx: any, car_key: string?, model_hex: string?, tiers: { [str
         grip_mult = math.clamp(p.grip_mult, 0.0, 2000.0),
         rear_grip_mult = math.clamp(p.rear_grip_mult, 0.0, 2000.0),
         front_grip_mult = math.clamp(p.front_grip_mult, 0.0, 2000.0),
+        -- Body/aero block fields (plugin 0.3.10): mass, drag, centre of mass,
+        -- inertia and downforce modifier.
+        mass = math.clamp(s_mass * p.mass_mult, 0.1, 200000.0),
+        drag_coeff = math.clamp(s_drag * p.drag_mult, 0.0, 100.0),
+        com_x = math.clamp(s_com_x + p.com_x_offset, -20.0, 20.0),
+        com_y = math.clamp(s_com_y + p.com_y_offset, -20.0, 20.0),
+        com_z = math.clamp(s_com_z + p.com_z_offset, -20.0, 20.0),
+        inertia_x = math.clamp(s_inertia_x * p.inertia_x_mult, 0.1, 10.0),
+        inertia_y = math.clamp(s_inertia_y * p.inertia_y_mult, 0.1, 10.0),
+        inertia_z = math.clamp(s_inertia_z * p.inertia_z_mult, 0.1, 10.0),
+        downforce_modifier = math.clamp(s_downforce * p.downforce_mult + p.downforce_offset, -100.0, 100.0),
         grip_values = (function()
             local g: { [string]: number } = {}
             for _, name in ipairs(GRIP_SETS.all) do

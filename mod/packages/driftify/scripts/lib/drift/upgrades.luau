@@ -14,11 +14,11 @@ U.list = {
         short = "Drift Kit",
         tab = "drift",
         base = 0,
-        desc = "Drift Setup; T2 adds reduce-grip, T3 1.2x power.",
+        desc = "Real Drift Setup item; T2/T3 add lightweight drift geometry (less mass, lower centre of mass, lower yaw inertia, less drag).",
         stages = {
             { drift_item = true },
-            { drift_item = true, reduce_grip = true },
-            { drift_item = true, reduce_grip = true, power_mult = 1.2 },
+            { drift_item = true, mass_mult = 0.92, drag_mult = 0.82, com_z_offset = -0.04, inertia_x_mult = 0.96, inertia_z_mult = 0.92 },
+            { drift_item = true, mass_mult = 0.82, drag_mult = 0.65, com_z_offset = -0.08, inertia_x_mult = 0.90, inertia_z_mult = 0.82 },
         },
     },
     -- Handling tab ------------------------------------------------------------
@@ -203,7 +203,7 @@ U.rear_grip_mult = { [-3] = 0.50, [-2] = 0.65, [-1] = 0.80, [0] = 1.00, [1] = 1.
 -- the live max per car comes from drift/sliders.luau dyn_max. key = stage
 -- field the slider scales / overrides.
 U.defs = {
-    { id = "drift_kit", label = "Drift Kit", min = 0, max = 3, step = 1, default = 0, fmt = "%d/3", desc = "Stage: 0 stock, 1 kit, 2 +low grip, 3 +1.2x power." },
+    { id = "drift_kit", label = "Drift Kit", min = 0, max = 3, step = 1, default = 0, fmt = "%d/3", desc = "Stage: 0 stock, 1 Drift Setup item, 2 +lightweight geometry (-8% mass, lower CoM, -8% yaw inertia, less drag), 3 +full drift geometry (-18% mass, -8cm CoM, -18% yaw inertia, less drag)." },
     { id = "engine_power", label = "Engine Power", min = 0.10, max = 20.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "power_mult", desc = "Absolute engine power multiplier (stock 1.00; max 20x)." },
     { id = "low_traction", label = "Launch Wheelspin", min = 0.0, max = 1000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "traction_loss_mult", desc = "x stock launch wheelspin: 0 = full grip, 1.00 = stock; slider top = max." },
     { id = "high_traction", label = "High-Speed Grip", min = 0.0, max = 2000.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "grip_mult", desc = "Tire grip multiplier x stock (slider top = max)." },
@@ -217,6 +217,15 @@ U.defs = {
     { id = "drift_suspension", label = "Drift Suspension", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "susp_mult", desc = "Damper damping + anti-roll x stock; lowers ride height as it stiffens (slider top = max)." },
     { id = "brake_bias", label = "Brake Bias", min = 0.50, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "brake_bias_mult", desc = "Front brake bias x stock: below 1.00 = more rear trail-brake rotation (slider top = max)." },
     { id = "chassis", label = "Crash Deformation", min = 0.0, max = 10.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "deform_mult", desc = "Body deformation x stock: 0 = indestructible, 1.00 = stock, 10 = flimsy." },
+    { id = "drift_mass", label = "Drift Mass", min = 0.50, max = 1.50, step = 0.01, default = 1.0, fmt = "%.2fx", key = "mass_mult", desc = "Body mass (fMass) x stock (lower = lighter, nimbler; 1.00 = stock; plugin 0.3.10)." },
+    { id = "drift_drag", label = "Drift Drag", min = 0.0, max = 2.0, step = 0.05, default = 1.0, fmt = "%.2fx", key = "drag_mult", desc = "Initial drag coefficient (fInitialDragCoeff) x stock (lower = keeps speed in long drifts; 1.00 = stock)." },
+    { id = "drift_com_x", label = "CoM X Trim", min = -0.5, max = 0.5, step = 0.01, default = 0.0, fmt = "%+.2f m", key = "com_x_offset", desc = "Centre-of-mass lateral (X) offset added to stock." },
+    { id = "drift_com_y", label = "CoM Y Trim", min = -0.5, max = 0.5, step = 0.01, default = 0.0, fmt = "%+.2f m", key = "com_y_offset", desc = "Centre-of-mass longitudinal (Y) offset added to stock." },
+    { id = "drift_com_z", label = "CoM Height Trim", min = -0.25, max = 0.25, step = 0.01, default = 0.0, fmt = "%+.2f m", key = "com_z_offset", desc = "Centre-of-mass height (Z) offset added on top of the Drift Kit (negative lowers the CoM)." },
+    { id = "drift_inertia_x", label = "Inertia X", min = 0.30, max = 2.0, step = 0.02, default = 1.0, fmt = "%.2fx", key = "inertia_x_mult", desc = "InertiaMultiplier X x stock (also mirrors to W; 1.00 = stock)." },
+    { id = "drift_inertia_y", label = "Inertia Y", min = 0.30, max = 2.0, step = 0.02, default = 1.0, fmt = "%.2fx", key = "inertia_y_mult", desc = "InertiaMultiplier Y (pitch) x stock (1.00 = stock)." },
+    { id = "drift_inertia_z", label = "Yaw Inertia", min = 0.30, max = 2.0, step = 0.02, default = 1.0, fmt = "%.2fx", key = "inertia_z_mult", desc = "InertiaMultiplier Z (yaw) x stock (lower = rotates more easily, higher = more stable; 1.00 = stock)." },
+    { id = "drift_downforce", label = "Downforce Modifier", min = -5.0, max = 5.0, step = 0.1, default = 0.0, fmt = "%+.1f", key = "downforce_offset", desc = "Aero DownforceModifier (0x42673D59 +0x30) added to stock (0 = stock; plugin 0.3.10)." },
 }
 
 return U

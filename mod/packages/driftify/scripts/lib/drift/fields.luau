@@ -25,6 +25,15 @@ F.GRIP_SETS = {
     front_max = 1.0,
 }
 
+-- Body block (0xB4E0F8B0) + aero block (0x42673D59) fields added in plugin
+-- 0.3.10. Captured into stock and restored on reset like every other field.
+F.BODY_FIELDS = {
+    "fMass", "fInitialDragCoeff",
+    "fCentreOfMassX", "fCentreOfMassY", "fCentreOfMassZ",
+    "fInertiaMultiplierX", "fInertiaMultiplierY", "fInertiaMultiplierZ",
+    "fDownforceModifier",
+}
+
 F.APPLIED_FIELDS = {
     "fInitialDriveMaxFlatVel",
     "fCheatPowerIncrease",
@@ -50,6 +59,15 @@ F.APPLIED_FIELDS = {
     "fTyreGripRearPeak",
     "fTyreGripRearSlide",
     "fTyreGripRearCurve",
+    "fMass",
+    "fInitialDragCoeff",
+    "fCentreOfMassX",
+    "fCentreOfMassY",
+    "fCentreOfMassZ",
+    "fInertiaMultiplierX",
+    "fInertiaMultiplierY",
+    "fInertiaMultiplierZ",
+    "fDownforceModifier",
 }
 
 F.FIELD_NAMES = {
@@ -81,6 +99,15 @@ F.FIELD_NAMES = {
     "fAntiRollBarForce",
     "fCustomSpeedMult0",
     "fNitrousLevel",
+    "fMass",
+    "fInitialDragCoeff",
+    "fCentreOfMassX",
+    "fCentreOfMassY",
+    "fCentreOfMassZ",
+    "fInertiaMultiplierX",
+    "fInertiaMultiplierY",
+    "fInertiaMultiplierZ",
+    "fDownforceModifier",
 }
 
 F.STATS_FIELDS = {

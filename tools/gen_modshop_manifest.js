@@ -6,10 +6,14 @@
 // text table), because the game only stores label hashes in CAR_SHOP.
 const fs = require('fs');
 
-const FR36 = 0xD8AD81C94214C243n; // must stay JSON-safe: model hashes are 64-bit hex strings
-// "*" = every vehicle kit (stock VISE 1.2.x ModShop wildcard). Without it the shop shows
-// the Driftify parts as sold out on every model except the listed FR36.
-const MODELS = ['*'];
+// VISE's declarative ModShop models[] is an explicit 64-bit model-hash allow
+// list (there is no "*" wildcard: build_cars fails with "zero kits matched"
+// and rolls the whole manifest back). Use every road vehicle from the verified
+// GTA VI 1.0.2.1 catalog in tools/driftify_models.json so Driftify works on all
+// cars/trucks on the road, not just one model.
+const path = require('path');
+const MODELS = JSON.parse(fs.readFileSync(path.join(__dirname, 'driftify_models.json'), 'utf8')).models;
+if (!Array.isArray(MODELS) || MODELS.length === 0) throw new Error('driftify_models.json has no models');
 
 function joaat(text) {
   let h = 0;
@@ -28,7 +32,7 @@ function joaat(text) {
 
 const UPGRADES = [
   { id: 'drift_kit',    label: 'Drift Setup Kit',       base: 0,
-    desc: 'Fits the real Drift Setup mod item; higher tiers add reduce-grip and an engine tune.' },
+    desc: 'Fits the real Drift Setup mod item; T2/T3 add lightweight drift geometry (mass, drag, centre of mass, inertia).' },
   { id: 'low_traction', label: 'Launch Grip', base: 0,
     desc: 'Launch grip: low-speed wheelspin x0.50 / 0.20 / 0.00 (fLowSpeedTractionLossMult).' },
   { id: 'high_traction', label: 'High-Speed Grip', base: 0,

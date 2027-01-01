@@ -3,7 +3,7 @@
 Discord: PimpinOverSimpin
 
 Driftify is a drift and handling mod for **GTA VI 1.0.2.1** running on **stock VISE 1.2.x**
-(Vodka Continued / LMB - LarpMoreBetter). Version **0.6.2**.
+(Vodka Continued / LMB - LarpMoreBetter). Version **0.6.5**.
 
 It adds per-car upgrade tiers and live handling sliders written straight into the game's
 handling data, and a full drift toolkit around them: a Direct2D side menu (F5) and Tune page
@@ -16,7 +16,7 @@ VISE's public C ABI and answers the Luau script's synchronous `driftify:rpc` hos
 
 ## What Driftify does
 
-**Build your car.** Per-car, 3-tier upgrades bought in the F5 menu (the in-game Mod Shop page does not show the Driftify option - see Known issues):
+**Build your car.** Per-car, 3-tier upgrades bought in the F5 menu or the in-game Mod Shop Driftify tab:
 Drift Setup Kit, Drift Suspension, Steering Lock, Brake Bias, Reinforced Chassis and
 Handbrake Force (Drift tab); Engine Power, Take-Off Acceleration, Top Speed, Brake Force and
 grip upgrades (Launch Grip, High-Speed Grip, Front Grip, Rear Grip) (Handling tab). Every
@@ -63,6 +63,27 @@ stay untouched); No keeps those off. Assists (throttle, engine-brake, Anti-Spin 
 Drift Coast), Shift Lock, Reverse Only and custom drivetrain still spawn **OFF**; Options >
 Disable all extras turns the scoring/HUD/heat set off too. Existing saves from the all-OFF
 default build get the new defaults turned on once, then see the same startup question.
+
+## What's new in 0.6.5 (changes since v0.6.2)
+
+- **Plan A body/aero handling fields (plugin 0.3.10):** body block `0xB4E0F8B0`
+  (`fMass`, `fInitialDragCoeff`, `CentreOfMassOffset` X/Y/Z,
+  `InertiaMultiplier` X/Y/Z with W mirroring X) and aero block `0x42673D59`
+  (`DownforceModifier`) are captured into stock, restored on reset, and exposed
+  as F6 sliders (Drift Mass, Drift Drag, CoM X/Y/Height Trim, Inertia X/Y/Yaw,
+  Downforce Modifier).
+- **Options > Tier-free tuning:** ON ignores bought tiers and uses only the F6
+  sliders (including the Drift Kit stage slider); F5 tier rows show Tier-free.
+- **Drift Kit T2/T3 reworked:** no more reduce-grip or 1.2x power; T2/T3 add
+  lightweight drift geometry (lower mass, drag, centre-of-mass height and
+  roll/yaw inertia).
+- **Teleport tab:** new **Undo teleport** row returns to the position before the
+  last teleport; teleport rows show **Loading...** while the area streams.
+- **Mod Shop fix:** VISE 1.2.5 has no `"*"` model wildcard; the manifest now
+  lists the 213 verified road-vehicle model hashes, so the Driftify tab is no
+  longer rolled back.
+- **Plugin 0.3.10** and `tools/driftify_models.json` (model list used by the
+  manifest generator).
 
 ## What's new in 0.6.2 (changes since v0.6.0)
 
@@ -128,7 +149,7 @@ This repository carries the **source only** (no tests, no build artifacts, no re
 | `.github\workflows\unstable.yml` | On every push to `main`, builds the mod and updates the rolling `unstable` pre-release |
 | `installer\` | Copies of the distribution installer (`Install-Driftify.ps1` / `.bat`) |
 | `leaderboard-worker\` | Cloudflare Worker + D1 source (`worker.js`: leaderboard with seasons, submit, withdraw, public `/leaderboard` page, admin page with ban/unban, notice, reset and `history` archive) and deploy notes (`README.md`) |
-| `CHANGELOG.md` | v0.6.2 lists changes since v0.6.0; v0.6.0 lists every change since v0.5.1; v0.5.1 and older history follows below |
+| `CHANGELOG.md` | v0.6.5 lists changes since v0.6.2; v0.6.2 lists changes since v0.6.0; v0.6.0 lists every change since v0.5.1; older history follows below |
 | `CHANGELOG-full-history.md` | Older changelog history (up to the last posted website build) |
 
 The offline test harnesses (`tests\`, `plugin\test\`), the prebuilt plugin and the
@@ -247,8 +268,13 @@ LB + D-Pad Right) to open Driftify.
   Lock x0.50.. (multiplies the game base incl. the Drift Setup raise), Drift
   Suspension x0.50.. (damper damping + anti-roll, lowers ride height), Brake
   Bias x0.50.. (front share; below 1.00 = more rear trail-brake), Brake Force,
-  Handbrake Force and Reinforced Chassis deformation x0-10. Absolute
-  sliders run to the plugin field limits; multiplier sliders top out at the
+  Handbrake Force, Reinforced Chassis deformation x0-10 and the plugin 0.3.10
+  body/aero sliders: Drift Mass x0.50-1.50, Drift Drag x0-2, CoM X/Y Trim
+  +/-0.5 m, CoM Height Trim +/-0.25 m, Inertia X/Y (roll/pitch) x0.30-2, Yaw
+  Inertia x0.30-2 and Downforce Modifier -5..+5. **Options > Tier-free
+  tuning:** ON ignores bought tiers and uses only the F6 sliders (Drift Kit
+  slider still works); saved tiers are kept and return when turned OFF.
+  Absolute sliders run to the plugin field limits; multiplier sliders top out at the
   per-car ceiling (the value that hits the field max). **Slider interval** (top
   row, 1 / 5 / 10 / 25 / 50 / 100) sets how many steps one left/right press
   moves on big-range sliders; small ladders (Rear Grip, Drift Kit) always move
@@ -263,7 +289,9 @@ LB + D-Pad Right) to open Driftify.
   Lot, VCIA Loops, Panos Plaza Lot, Go-Kart Track, Mnt Kal Downhill Turns,
   Gelhorn RW Access Roads, Millport Dock) and up to 16 **custom spots** (Save
   current spot..., rename/delete in each spot's submenu). **Set checkpoint / Return to checkpoint** save and warp back
-  to your current position; both have **bindable keys and controller combos,
+  to your current position; **Undo teleport** returns to where you were before the last teleport.
+  Every teleport row shows **Loading...** while the destination streams. Both
+  checkpoint actions have **bindable keys and controller combos,
   default Unbound** (pick the key in the row, press a key to bind, 8 s timeout;
   keys already used by the menu/tune/shift shortcuts are rejected. **Set
   checkpoint pad** / **Return checkpoint pad** cycle through 18 two-button
@@ -476,14 +504,19 @@ LB + D-Pad Right) to open Driftify.
   pipeline, so Reset car to stock restores them.
 - Drift Kit tiers: **T1 Drift Kit** only fits the real Drift Setup item (which
   itself raises the game's steering lock; the Steering Lock upgrade multiplies
-  on top of that raised base). **T2** adds the game's reduce-grip flag
-  (`SET_VEHICLE_REDUCE_GRIP`, lower grip). **T3** keeps reduce-grip and adds the
-  1.2x engine power tune; Steering Lock stays active across Drift Setup
-  add/remove (the stock base is refreshed automatically), and Brake Bias is
-  re-asserted after the Drift Setup rebuild (and at 4 Hz while fitted); Drift
-  Suspension is re-asserted the same way. Drift
-  Kit no longer takes over inputs or changes the default transmission mode;
-  Stock Auto stays the default for cars with no saved mode.
+  on top of that raised base). **T2** adds lightweight drift geometry: mass
+  x0.92, initial drag x0.82, centre-of-mass height -0.04 m, roll inertia x0.96
+  and yaw inertia (Z) x0.92. **T3** adds the full drift geometry: mass x0.82,
+  initial drag x0.65, centre-of-mass height -0.08 m, roll inertia x0.90 and
+  yaw inertia x0.82 (no reduce-grip flag and no power bump). The mass, drag,
+  centre-of-mass, inertia and downforce fields use the body/aero handling
+  blocks (`0xB4E0F8B0` / `0x42673D59`, plugin 0.3.10) and are captured into
+  stock and restored on reset like every other field. Steering Lock stays
+  active across Drift Setup add/remove (the stock base is refreshed
+  automatically), and Brake Bias is re-asserted after the Drift Setup rebuild
+  (and at 4 Hz while fitted); Drift Suspension is re-asserted the same way.
+  Drift Kit no longer takes over inputs or changes the default transmission
+  mode; Stock Auto stays the default for cars with no saved mode.
 - Transmission submenu (Handling tab): per-car **Stock Auto / Driftify Auto /
   Manual** gearbox, shift RPM thresholds and rebindable shift keys/pads (custom
   drivetrain modes tested working). **Reverse Only** is a one-time purchasable
@@ -627,7 +660,7 @@ powershell -ExecutionPolicy Bypass -File tools\build_release.ps1
 ```
 
 The release zip is attached as the `Driftify-Mod.zip` asset of the named GitHub
-release (`v0.6.2` for version 0.6.2).
+release (`v0.6.5` for version 0.6.5).
 
 ---
 
@@ -645,7 +678,7 @@ release (`v0.6.2` for version 0.6.2).
 - **Release versions drive the update notice:** bump `version` in
   `mod\packages\driftify\vise.mod.json` when publishing a release. The script
   sends that version with the `update_check` RPC; the latest non-prerelease
-  GitHub release tag (for example `v0.6.2`) is compared numerically against it.
+  GitHub release tag (for example `v0.6.5`) is compared numerically against it.
   The `unstable` rolling pre-release is ignored so unstable users are not
   nagged. For local testing, set `DRIFTIFY_UPDATE_URL` to an `http(s)` URL that
   returns a GitHub-release-shaped JSON body (`tag_name`, `html_url`) â€” this
@@ -660,13 +693,9 @@ release (`v0.6.2` for version 0.6.2).
 
 ## Known issues
 
-- **In-game Mod Shop page does not work:** the Driftify tab/option does not
-  appear in the game's Mod Shop, so upgrades cannot be bought there (VISE
-  still registers the 42 Driftify parts: `MODSHOP status=ready
-  available=true registered=42 driftify_installed=42`). The Diagnostics
-  self-test's "Mod Shop" check only verifies that registration, not the shop
-  page UI. Buy upgrades from the F5 menu (Drift / Handling tabs), edit
-  prices on the F6 Tune page; same catalog, prices and wallet.
+- **In-game Mod Shop:** fixed in 0.6.5 (the manifest now lists the 213
+  verified road-vehicle model hashes; VISE 1.2.5 has no `"*"` wildcard).
+  F5 upgrades and F6 Prices remain available as before.
 - **VISE 1.2.5 event-bus sentinel pointers:** VISE 1.2.5 delivers some event
   views with an invalid data pointer (-1). Plugin 0.3.9 rejects those pointers
   before copying (no exception, no `unhandled exception` log spam) and the

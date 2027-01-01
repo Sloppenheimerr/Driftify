@@ -72,6 +72,7 @@ local clock = 0.0
 -- Persistent state
 local custom: { any } = {}
 local checkpoint: any = nil
+local undo_pos: any = nil -- position before the most recent teleport
 local bind_set = ""
 local bind_return = ""
 local bind_set_pad = 1 -- index into PAD_COMBOS (1 = Off)
@@ -81,6 +82,41 @@ local bind_return_pad = 1
 local rows_misc: { [string]: any } = {}
 local rows_spots: { any } = {}
 local rows_custom: { any } = {}
+
+-- Row currently showing the "Loading..." teleport feedback (restored on finish).
+local loading_row: any = nil
+local loading_badge: any = nil
+local loading_label: any = nil
+local loading_desc: any = nil
+
+local function set_loading_row(row: any)
+    if row == nil then
+        return
+    end
+    if loading_row ~= nil and loading_row ~= row then
+        loading_row.badge = loading_badge
+        loading_row.label = loading_label
+        loading_row.desc = loading_desc
+    end
+    loading_row = row
+    loading_badge = row.badge
+    loading_label = row.label
+    loading_desc = row.desc
+    row.badge = "Loading..."
+    row.desc = "Loading... waiting for the area to stream."
+end
+
+local function clear_loading_row()
+    if loading_row ~= nil then
+        loading_row.badge = loading_badge
+        loading_row.label = loading_label
+        loading_row.desc = loading_desc
+        loading_row = nil
+        loading_badge = nil
+        loading_label = nil
+        loading_desc = nil
+    end
+end
 
 -- Key capture state
 local capture_target: string? = nil
@@ -105,6 +141,9 @@ local function save_state()
     end
     if checkpoint ~= nil then
         data.checkpoint = { x = checkpoint.x, y = checkpoint.y, z = checkpoint.z, h = checkpoint.h }
+    end
+    if undo_pos ~= nil then
+        data.undo = { x = undo_pos.x, y = undo_pos.y, z = undo_pos.z, h = undo_pos.h }
     end
     pcall(vise.storage.set, STORE_KEY, data)
 end
@@ -134,6 +173,13 @@ local function load_state()
         and type(t.checkpoint.z) == "number" and t.checkpoint.z == t.checkpoint.z then
         local h = if type(t.checkpoint.h) == "number" and t.checkpoint.h == t.checkpoint.h then t.checkpoint.h else 0.0
         checkpoint = { x = t.checkpoint.x, y = t.checkpoint.y, z = t.checkpoint.z, h = h }
+    end
+    if type(t.undo) == "table"
+        and type(t.undo.x) == "number" and t.undo.x == t.undo.x
+        and type(t.undo.y) == "number" and t.undo.y == t.undo.y
+        and type(t.undo.z) == "number" and t.undo.z == t.undo.z then
+        local h = if type(t.undo.h) == "number" and t.undo.h == t.undo.h then t.undo.h else 0.0
+        undo_pos = { x = t.undo.x, y = t.undo.y, z = t.undo.z, h = h }
     end
     if type(t.bind_set) == "string" then
         bind_set = if t.bind_set == "" or t.bind_set == "Unbound" then "" else tostring(t.bind_set)
@@ -210,12 +256,16 @@ local function cancel_warp(reason: string)
     pcall(vise.native.call, "STREAMING::CLEAR_FOCUS", "->")
     W.phase = "idle"
     W.target = nil
+    clear_loading_row()
+    if rows_misc.sync ~= nil then
+        rows_misc.sync()
+    end
     if reason ~= "" then
         ctx.status(reason)
     end
 end
 
-local function begin_warp(spot: any, label: string)
+local function begin_warp(spot: any, label: string, source_row: any?)
     if ctx == nil or not vise.native.available() then
         return
     end
@@ -231,6 +281,12 @@ local function begin_warp(spot: any, label: string)
     end
     if W.phase ~= "idle" then
         cancel_warp("")
+    end
+    -- Remember where we were so the Undo teleport button can bring us back.
+    local cur = read_current()
+    if cur ~= nil then
+        undo_pos = cur
+        save_state()
     end
     local target, is_veh = move_target()
     if target == nil then
@@ -256,7 +312,8 @@ local function begin_warp(spot: any, label: string)
     local ok_ls, started = pcall(vise.native.call, "STREAMING::LOAD_SCENE_START_SPHERE", "v3,f32,i32->b", W.x, W.y, W.z, 55.0, 0)
     W.scene = ok_ls and started == true
     pcall(vise.native.call, "STREAMING::REQUEST_COLLISION_AT_COORD", "v3->", W.x, W.y, W.z)
-    ctx.status("Teleporting to " .. label .. "...")
+    set_loading_row(source_row)
+    ctx.status("Loading... teleporting to " .. label)
     pcall(vise.log, string.format("[driftify] TELEPORT start -> %s (%.1f, %.1f, %.1f)", label, W.x, W.y, W.z))
 end
 
@@ -300,7 +357,7 @@ function T.set_checkpoint(notify: boolean?)
     pcall(vise.log, string.format("[driftify] CHECKPOINT set (%.2f, %.2f, %.2f) h=%.4f", pos.x, pos.y, pos.z, pos.h))
 end
 
-function T.return_to_checkpoint()
+function T.return_to_checkpoint(source_row: any?)
     if ctx == nil then
         return
     end
@@ -309,7 +366,19 @@ function T.return_to_checkpoint()
         ctx.popup("Checkpoint", "No checkpoint set yet. Use Set checkpoint first.")
         return
     end
-    begin_warp(checkpoint, "checkpoint")
+    begin_warp(checkpoint, "checkpoint", source_row)
+end
+
+function T.undo_teleport(source_row: any?)
+    if ctx == nil then
+        return
+    end
+    if undo_pos == nil then
+        ctx.status("No previous teleport to undo")
+        ctx.popup("Undo teleport", "No previous position yet. Teleport somewhere first.")
+        return
+    end
+    begin_warp(undo_pos, "previous position", source_row)
 end
 
 function T.save_spot(name: string)
@@ -429,6 +498,14 @@ local function sync_checkpoint_rows()
         else
             "No checkpoint yet: use Set checkpoint first."
     end
+    r = rows_misc.undo
+    if r ~= nil then
+        r.badge = if undo_pos ~= nil then "Back" else "-"
+        r.desc = if undo_pos ~= nil then
+            string.format("Undo the last teleport: return to (%.0f, %.0f, %.0f).", undo_pos.x, undo_pos.y, undo_pos.z)
+        else
+            "No previous teleport yet: teleport somewhere first."
+    end
 end
 
 local function sync_spot_rows()
@@ -464,6 +541,10 @@ local function sync_all_rows()
     sync_checkpoint_rows()
     sync_spot_rows()
     sync_custom_rows()
+    if loading_row ~= nil then
+        loading_row.badge = "Loading..."
+        loading_row.desc = "Loading... waiting for the area to stream."
+    end
 end
 
 local function arm_capture(which: string)
@@ -484,8 +565,12 @@ function T.make_rows(): { any }
     end, { id = "tp_cp_set", badge = "-", desc = "Save your current position and heading as the checkpoint." })
 
     rows_misc.ret_one = ui.action("Return to checkpoint", function()
-        T.return_to_checkpoint()
+        T.return_to_checkpoint(rows_misc.ret_one)
     end, { id = "tp_cp_ret", badge = "-", desc = "No checkpoint yet: use Set checkpoint first." })
+
+    rows_misc.undo = ui.action("Undo teleport", function()
+        T.undo_teleport(rows_misc.undo)
+    end, { id = "tp_cp_undo", badge = "-", desc = "No previous teleport yet: teleport somewhere first." })
 
     rows_misc.bind_set = ui.action("Set checkpoint key", function()
         arm_capture("set")
@@ -538,6 +623,7 @@ function T.make_rows(): { any }
     table.insert(rows, ui.header("CHECKPOINT"))
     table.insert(rows, rows_misc.set_one)
     table.insert(rows, rows_misc.ret_one)
+    table.insert(rows, rows_misc.undo)
     table.insert(rows, rows_misc.bind_set)
     table.insert(rows, rows_misc.bind_ret)
     table.insert(rows, rows_misc.bind_set_pad)
@@ -547,10 +633,11 @@ function T.make_rows(): { any }
     table.insert(rows, ui.header("DRIFT SPOTS"))
     for i = 1, #BUILTIN do
         local idx = i
-        local row = ui.action("Spot " .. tostring(i), function()
+        local row: any
+        row = ui.action("Spot " .. tostring(i), function()
             local s = BUILTIN[idx]
             if s ~= nil then
-                begin_warp(s, s.name)
+                begin_warp(s, s.name, row)
             else
                 ctx.status("No spot in this slot")
             end
@@ -563,15 +650,17 @@ function T.make_rows(): { any }
     for i = 1, MAX_CUSTOM do
         local idx = i
         local sub_menu: any
+        local go_row: any
+        go_row = ui.action("Teleport here", function()
+            local s = custom[idx]
+            if s ~= nil then
+                begin_warp(s, s.name, go_row)
+            else
+                ctx.status("Spot no longer exists")
+            end
+        end, { id = "tp_c_go_" .. tostring(i), desc = "Warp to this spot." })
         sub_menu = ui.menu("Spot", {
-            ui.action("Teleport here", function()
-                local s = custom[idx]
-                if s ~= nil then
-                    begin_warp(s, s.name)
-                else
-                    ctx.status("Spot no longer exists")
-                end
-            end, { id = "tp_c_go_" .. tostring(i), desc = "Warp to this spot." }),
+            go_row,
             ui.action("Rename spot...", function()
                 local s = custom[idx]
                 if s == nil then
@@ -707,7 +796,7 @@ function T.tick(dt: number, menu_open: boolean)
             end
         end
         if ret_hit then
-            T.return_to_checkpoint()
+            T.return_to_checkpoint(rows_misc.ret_one)
         end
     end
 
@@ -750,6 +839,10 @@ function T.tick(dt: number, menu_open: boolean)
             local label = W.label
             W.phase = "idle"
             W.target = nil
+            clear_loading_row()
+            if rows_misc.sync ~= nil then
+                rows_misc.sync()
+            end
             ctx.status("Arrived: " .. label)
             pcall(vise.log, "[driftify] TELEPORT done -> " .. label)
         end

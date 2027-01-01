@@ -57,7 +57,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.9";
+constexpr const char* kPluginVersion = "0.3.10";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -153,6 +153,23 @@ constexpr std::size_t kSuspReboundDampOffset = 0x0Cu;
 constexpr std::size_t kSuspRaiseOffset = 0x9Cu;
 constexpr std::size_t kSuspAntiRollForceOffset = 0xACu;
 
+// Body handling block (PSIN class 0xB4E0F8B0, 208 bytes) and aero/downforce
+// block (PSIN class 0x42673D59, 56 bytes), both stored in the car's C17
+// sub-handling map under their own class keys. Offsets verified against the
+// 1.0.2.1 PSIN schemas and live per-car maps.
+constexpr uint32_t kBodyBlockKey = 0xB4E0F8B0u;
+constexpr std::size_t kBodyMassOffset = 0x08u;
+constexpr std::size_t kBodyDragOffset = 0x0Cu;
+constexpr std::size_t kBodyCoMXOffset = 0x20u;
+constexpr std::size_t kBodyCoMYOffset = 0x24u;
+constexpr std::size_t kBodyCoMZOffset = 0x28u;
+constexpr std::size_t kBodyInertiaXOffset = 0x30u;
+constexpr std::size_t kBodyInertiaYOffset = 0x34u;
+constexpr std::size_t kBodyInertiaZOffset = 0x38u;
+constexpr std::size_t kBodyInertiaWOffset = 0x3Cu;
+constexpr uint32_t kDownforceBlockKey = 0x42673D59u;
+constexpr std::size_t kDownforceModifierOffset = 0x30u;
+
 // Drivetrain layout (wheel drive) layout, GTA VI 1.0.2.1.
 constexpr std::size_t kC32WheelCountOffset = 0x94u;
 constexpr std::size_t kC32WheelsPtrOffset = 0x98u;
@@ -190,6 +207,8 @@ enum class StorageKind : uint8_t {
     handling_data_f32,
     brake_steer_block_f32,
     suspension_block_f32,
+    body_block_f32,
+    downforce_block_f32,
     final_drive_f32,
     component_f32,
     cheat_power_f32,
@@ -209,7 +228,7 @@ struct FieldDesc {
 
 // Verified 1.0.2.1 vehicle handling & physics field table (same entries and
 // hashes as the VISE handling natives Driftify was built against).
-constexpr std::array<FieldDesc, 34> kFields = {{
+constexpr std::array<FieldDesc, 43> kFields = {{
     {"fInitialDriveMaxFlatVel", 0xF4AD9F47u, 0x97148F7Fu, StorageKind::handling_data_f32, kCompC10, (uint32_t)kHandlingMaxFlatVelOffset, 0.1f, 300.0f},
     // Drive block 0xEDF48412 +0x08 (PSIN fSteeringLock); max 2.0 rad.
     {"fSteeringLock", 0x662DE5FDu, 0xD9CD734Bu, StorageKind::brake_steer_block_f32, kCompC10, (uint32_t)kBrakeSteeringLockOffset, 0.0f, 2.0f},
@@ -246,6 +265,17 @@ constexpr std::array<FieldDesc, 34> kFields = {{
     {"fExteriorDirtLevel", 0xA27B84A8u, 0x75141F45u, StorageKind::component_f32, kCompC16, (uint32_t)kC16ExteriorDirtOffset, 0.0f, 1.0f},
     {"fInteriorDirtLevel", 0x28E04A93u, 0x571C354Cu, StorageKind::component_f32, kCompC16, (uint32_t)kC16InteriorDirtOffset, 0.0f, 1.0f},
     {"fPetrolTankHealthOverride", 0xEB31A771u, 0x47E8469Fu, StorageKind::component_f32, kCompC2E, (uint32_t)kC2EPetrolHealthOverrideOffset, 0.0f, 10000.0f},
+    // Body block 0xB4E0F8B0: mass, drag, centre of mass and inertia.
+    {"fMass", 0xEE879185u, 0x23762435u, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyMassOffset, 0.1f, 200000.0f},
+    {"fInitialDragCoeff", 0x47FB7EF9u, 0x864AAADDu, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyDragOffset, 0.0f, 100.0f},
+    {"fCentreOfMassX", 0xEEBED713u, 0x3B8FD8DCu, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyCoMXOffset, -20.0f, 20.0f},
+    {"fCentreOfMassY", 0xC6708677u, 0x50F00368u, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyCoMYOffset, -20.0f, 20.0f},
+    {"fCentreOfMassZ", 0x341EE1D2u, 0x6336A7F5u, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyCoMZOffset, -20.0f, 20.0f},
+    {"fInertiaMultiplierX", 0x091BC5CFu, 0x683A5ADCu, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyInertiaXOffset, 0.1f, 10.0f},
+    {"fInertiaMultiplierY", 0xFAD6A945u, 0xFE04866Eu, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyInertiaYOffset, 0.1f, 10.0f},
+    {"fInertiaMultiplierZ", 0xE79882C9u, 0x2D9C659Du, StorageKind::body_block_f32, kCompC10, (uint32_t)kBodyInertiaZOffset, 0.1f, 10.0f},
+    // Aero/downforce block 0x42673D59 +0x30 (schema DownforceModifier).
+    {"fDownforceModifier", 0xC9A6DCF2u, 0x749BB3C2u, StorageKind::downforce_block_f32, kCompC10, (uint32_t)kDownforceModifierOffset, -100.0f, 100.0f},
 }};
 
 struct ResolvedTarget {
@@ -592,6 +622,10 @@ struct RpcLookup {
     bool susp_ready = false;
     uintptr_t susp_blocks[kSuspMaxBlocks] = {};
     uint32_t susp_count = 0;
+    bool body_ready = false;
+    uintptr_t body_block = 0;
+    bool down_ready = false;
+    uintptr_t down_block = 0;
     bool tx_ready = false;
     uintptr_t tx = 0;
 };
@@ -954,6 +988,80 @@ uint32_t find_suspension_blocks(uintptr_t veh_ptr, RpcLookup* lk, uintptr_t out[
     for (uint32_t i = 0u; i < count && i < kSuspMaxBlocks; ++i)
         out[i] = blocks[i];
     return count;
+}
+
+// Body block (0xB4E0F8B0) from the car's C17 handling map. Plausibility check:
+// mass and drag are finite and mass is in a car-like positive range.
+bool body_block_plausible(uintptr_t block) noexcept
+{
+    if (block < kMinValidPtr)
+        return false;
+    float mass = 0.0f, drag = 0.0f, com_z = 0.0f, inr_z = 0.0f;
+    if (!read_val(block + kBodyMassOffset, mass) ||
+        !read_val(block + kBodyDragOffset, drag) ||
+        !read_val(block + kBodyCoMZOffset, com_z) ||
+        !read_val(block + kBodyInertiaZOffset, inr_z)) {
+        return false;
+    }
+    if (!std::isfinite(mass) || !std::isfinite(drag) ||
+        !std::isfinite(com_z) || !std::isfinite(inr_z)) {
+        return false;
+    }
+    return mass >= 0.05f && mass <= 1000000.0f && drag >= 0.0f && drag <= 10000.0f &&
+           std::fabs(com_z) <= 100.0f && inr_z > 0.0f && inr_z <= 100.0f;
+}
+
+uintptr_t resolve_body_block_live(uintptr_t veh_ptr) noexcept
+{
+    const uintptr_t map = resolve_handling_map_live(veh_ptr);
+    if (map < kMinValidPtr)
+        return 0u;
+    const uintptr_t block = lookup_handling_block(map, kBodyBlockKey, 0u);
+    return body_block_plausible(block) ? block : 0u;
+}
+
+uintptr_t find_body_block(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexcept
+{
+    if (lk != nullptr && lk->body_ready)
+        return lk->body_block;
+    const uintptr_t block = resolve_body_block_live(veh_ptr);
+    if (lk != nullptr) {
+        lk->body_ready = true;
+        lk->body_block = block;
+    }
+    return block;
+}
+
+// Aero/downforce block (0x42673D59) from the C17 handling map.
+bool downforce_block_plausible(uintptr_t block) noexcept
+{
+    if (block < kMinValidPtr)
+        return false;
+    float mod = 0.0f;
+    if (!read_val(block + kDownforceModifierOffset, mod) || !std::isfinite(mod))
+        return false;
+    return mod >= -1000.0f && mod <= 1000.0f;
+}
+
+uintptr_t resolve_downforce_block_live(uintptr_t veh_ptr) noexcept
+{
+    const uintptr_t map = resolve_handling_map_live(veh_ptr);
+    if (map < kMinValidPtr)
+        return 0u;
+    const uintptr_t block = lookup_handling_block(map, kDownforceBlockKey, 0u);
+    return downforce_block_plausible(block) ? block : 0u;
+}
+
+uintptr_t find_downforce_block(uintptr_t veh_ptr, RpcLookup* lk = nullptr) noexcept
+{
+    if (lk != nullptr && lk->down_ready)
+        return lk->down_block;
+    const uintptr_t block = resolve_downforce_block_live(veh_ptr);
+    if (lk != nullptr) {
+        lk->down_ready = true;
+        lk->down_block = block;
+    }
+    return block;
 }
 
 uintptr_t ensure_unique_handling_clone(uintptr_t veh_ptr, uintptr_t c10_comp,
@@ -1411,6 +1519,26 @@ bool resolve_field_target(uintptr_t veh_ptr, const FieldDesc& field, ResolvedTar
             out.more_addr[out.more_count++] = blocks[i] + field.offset;
         return true;
     }
+    case StorageKind::body_block_f32: {
+        const uintptr_t block = find_body_block(veh_ptr, lk);
+        if (block < kMinValidPtr)
+            return false;
+        out.component_addr = block;
+        out.target_addr = block + field.offset;
+        // The inertia tensor is stored as (x, y, z, w) with w mirroring x;
+        // keep the mirror in sync when x is written.
+        if (field.offset == kBodyInertiaXOffset)
+            out.aux_addr = block + kBodyInertiaWOffset;
+        return true;
+    }
+    case StorageKind::downforce_block_f32: {
+        const uintptr_t block = find_downforce_block(veh_ptr, lk);
+        if (block < kMinValidPtr)
+            return false;
+        out.component_addr = block;
+        out.target_addr = block + field.offset;
+        return true;
+    }
     case StorageKind::final_drive_f32: {
         const uintptr_t tx = resolve_transmission(veh_ptr, lk);
         if (tx == 0u)
@@ -1512,6 +1640,8 @@ bool read_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
         out_value = raw;
         return true;
     }
+    case StorageKind::body_block_f32:
+    case StorageKind::downforce_block_f32:
     case StorageKind::component_f32:
     case StorageKind::handling_data_f32:
     case StorageKind::final_drive_f32:
@@ -1537,6 +1667,14 @@ bool write_resolved_field(const FieldDesc& field, const ResolvedTarget& target,
         }
         return true;
     }
+    case StorageKind::body_block_f32: {
+        if (!write_val(target.target_addr, value))
+            return false;
+        if (field.offset == kBodyInertiaXOffset && target.aux_addr != 0u)
+            return write_val(target.aux_addr, value);
+        return true;
+    }
+    case StorageKind::downforce_block_f32:
     case StorageKind::component_f32:
     case StorageKind::handling_data_f32:
     case StorageKind::final_drive_f32:
