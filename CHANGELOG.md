@@ -104,6 +104,20 @@ Older history up to and including v0.5.1 is kept below and in
     **Spinout speed**, **Spinout hold**.
 - **Debug logging toggle (Options):** gates the detailed WRITE/STOCK field
   dumps and drift-gear diagnostics. OFF by default.
+- **Options > Diagnostics > Run self-test:** one button runs 13 side-effect-free
+  checks and fills the Diagnostics rows with PASS / FAIL / SKIP (the selected
+  row's description line carries the detail): Core plugin ping + version,
+  handling read (all 24 fields Driftify writes), handling write (same-value
+  `fBrakeForce` round-trip through `set` and `set_many`), Suspension (the four
+  per-axle fields), Drivetrain (`drive_layout` re-applying the car's current
+  mode), Gearbox (`gear` RPC), Kerosene (`kero` RPC), Game natives (PAD input +
+  entity velocity/forward), Storage (`vise.storage` round-trip), Modules (all
+  14 Luau modules loaded), Mod Shop (42 registered parts), Leaderboard (client
+  + `lb_id` RPC) and Scoring (standard config + multiplier math). Car-dependent
+  checks show SKIP when not in a vehicle. Results are logged as
+  `SELFTEST PASS|FAIL|SKIP <check>: <detail>` plus a summary line, the action
+  badge shows `OK n/n` or `FAIL n/n`, and a **SELF-TEST n/n passed** notice card
+  is shown for 10 s after closing the menu.
 - **Teleport controller bindings:** **Set checkpoint pad** and **Return
   checkpoint pad** cycle through 18 two-button combos (LB/RB + D-pad,
   LB/RB + face buttons, LS+RS); combos already used by the menu/tune
@@ -175,10 +189,16 @@ Older history up to and including v0.5.1 is kept below and in
 - **Menu / HUD labels:** leaderboard pane added to the `driftify:hud`
   view-model (`hud.luau`); menu wording simplified throughout (Anti-Spin
   Guard, Throttle assist, Drift Coast, etc.).
-- **Plugin 0.3.4 -> 0.3.7:** suspension fix (0.3.5), leaderboard WinHTTP
+- **Plugin 0.3.4 -> 0.3.8:** suspension fix (0.3.5), leaderboard WinHTTP
   worker + line responses + overlay leaderboard pane / NOTICE footer (0.3.6),
   season in leaderboard responses (`season=...`), `lb_poll` / `lb_submit`
-  carry it (0.3.7).
+  carry it (0.3.7). **0.3.8:** event payloads (`driftify:rpc`, `driftify:ui`,
+  `driftify:hud`) are copied with the SEH-guarded memcpy after a pointer/size
+  sanity check, so an invalid payload view delivered by the event bus (seen on
+  VISE 1.2.5 after a Luau hot reload, data pointer -1) is dropped and logged
+  (`dropped event ... with an invalid payload view`) instead of crashing inside
+  memcpy; `core_call` in the script tolerates up to 7 dropped RPCs in a row
+  before disabling the bridge.
 - **`kick.luau` / `coast.luau`:** `Kick.set_shift_lock(on)` and
   `Coast.set_all_enabled(on)` helpers for Disable all extras; Drift Coast's
   default enabled flag is persisted.
@@ -224,6 +244,25 @@ Older history up to and including v0.5.1 is kept below and in
   unchanged.
 - **Leaderboard after admin reset:** stale local stats are reset on the
   season bump and outdated clients cannot submit (HTTP 409).
+
+### Known issues
+
+- **In-game Mod Shop page does not work:** the Driftify tab / option does not
+  appear in the game's Mod Shop, so upgrades cannot be bought there. VISE
+  still registers all 42 Driftify parts (`MODSHOP status=ready available=true
+  registered=42 driftify_installed=42`) and the Diagnostics self-test's "Mod
+  Shop" check only verifies that registration, not the shop page UI. Buy
+  upgrades from the F5 menu (Drift / Handling tabs); the F6 Tune > Prices tab
+  edits prices for the same catalog and wallet.
+- **VISE 1.2.5 after a Luau hot reload:** the event bus can start delivering
+  event payloads with an invalid pointer; plugin 0.3.8 drops those events
+  safely instead of crashing, but the mod's plugin RPCs may stop answering
+  until the game is restarted. Prefer a full game restart after updating
+  scripts or the plugin instead of hot reloading.
+- **Existing saves keep their values:** the "all extras OFF / free prices"
+  defaults apply to fresh installs/configs; older saves keep their saved
+  options and edited prices (Options > Disable all extras; Prices tab > Set
+  all prices free).
 
 ---
 

@@ -16,7 +16,7 @@ VISE's public C ABI and answers the Luau script's synchronous `driftify:rpc` hos
 
 ## What Driftify does
 
-**Build your car.** Per-car, 3-tier upgrades bought in the F5 menu or the in-game Mod Shop:
+**Build your car.** Per-car, 3-tier upgrades bought in the F5 menu (the in-game Mod Shop page does not show the Driftify option - see Known issues):
 Drift Setup Kit, Drift Suspension, Steering Lock, Brake Bias, Reinforced Chassis and
 Handbrake Force (Drift tab); Engine Power, Take-Off Acceleration, Top Speed, Brake Force and
 grip upgrades (Launch Grip, High-Speed Grip, Front Grip, Rear Grip) (Handling tab). Every
@@ -71,9 +71,12 @@ swap, teleport and the menus work out of the box. Existing saves keep their save
   god mode) and spinout (rotated out, slow and not rotating).
 - **Drift Suspension fixed and re-enabled** (plugin 0.3.5); tyre cooling fix; teleport
   controller-combo bindings; debug-log toggle; Options > Disable all extras.
+- **Options > Diagnostics > Run self-test:** one-button 13-check self-test (plugin,
+  handling read/write, suspension, drivetrain, gearbox, natives, storage, modules,
+  Mod Shop registration, leaderboard RPC, scoring) with PASS/FAIL/SKIP rows.
 - **New defaults:** all optional extras spawn OFF; all default prices free ($0).
-- Plugin 0.3.7, new modules `drift/coast.luau`, `drift/leaderboard.luau`,
-  `drift/d2d_ui.luau`, and `leaderboard-worker/`.
+- Plugin 0.3.8 (hardened event payload handling), new modules `drift/coast.luau`,
+  `drift/leaderboard.luau`, `drift/d2d_ui.luau`, and `leaderboard-worker/`.
 - Full list: [CHANGELOG.md](CHANGELOG.md).
 
 ---
@@ -619,11 +622,18 @@ release (`v0.6.0` for version 0.6.0).
 
 ## Known issues
 
-- **Mod shop prices:** Driftify's price sync with the Mod Shop page is not fully
-  reliable yet. Rows can show "Out of Stock" or a stale price; workaround:
-  select the item and press BUY / Enter / pad A â€” Driftify's script intercepts
-  the purchase, charges the Driftify wallet at the F5 price and applies the
-  tier.
+- **In-game Mod Shop page does not work:** the Driftify tab/option does not
+  appear in the game's Mod Shop, so upgrades cannot be bought there (VISE
+  still registers the 42 Driftify parts: `MODSHOP status=ready
+  available=true registered=42 driftify_installed=42`). The Diagnostics
+  self-test's "Mod Shop" check only verifies that registration, not the shop
+  page UI. Buy upgrades from the F5 menu (Drift / Handling tabs), edit
+  prices on the F6 Tune page; same catalog, prices and wallet.
+- **VISE 1.2.5 after a Luau hot reload:** the event bus can start delivering
+  event payloads with an invalid pointer; plugin 0.3.8 drops those events
+  safely (logging `driftify-core: dropped event ...`) instead of crashing, but
+  the mod's plugin RPCs may stop answering until the game is restarted. If you
+  update scripts/plugins, prefer a full game restart over hot reload.
 - **Drivetrain swap + same-model cars:** the per-wheel drive weights live in
   drive data shared by cars of the same model, so while a swap is active other
   cars of that model nearby drive the same way; the stock weights/flags are

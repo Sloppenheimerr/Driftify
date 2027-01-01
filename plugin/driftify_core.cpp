@@ -57,7 +57,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersion = "0.3.7";
+constexpr const char* kPluginVersion = "0.3.8";
 constexpr wchar_t kUpdateUrlDefault[] =
     L"https://api.github.com/repos/Sloppenheimerr/Driftify/releases/latest";
 constexpr wchar_t kUpdateUrlFallback[] =
@@ -3349,34 +3349,92 @@ void handle_rpc(std::string_view payload_view) noexcept
     }
 }
 
+// Copies an event text view with a guarded memcpy: after a Luau hot reload on
+// VISE 1.2.5 an event payload view can arrive with an invalid data pointer
+// (seen as -1); never let that reach std::string/memcpy unguarded.
+bool copy_text_view(vise_str_view_t v, std::string& out, std::size_t max_len) noexcept
+{
+    if (v.data == nullptr || v.len == 0u || v.len > max_len ||
+        reinterpret_cast<uintptr_t>(v.data) < kMinValidPtr) {
+        return false;
+    }
+    try {
+        out.resize(v.len);
+    } catch (...) {
+        return false;
+    }
+    MemcpyArgs args{out.data(), v.data, v.len};
+    if (!guarded_memcpy(&args)) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+bool view_matches(vise_str_view_t v, const char* text, std::size_t len) noexcept
+{
+    if (v.data == nullptr || v.len != len || len > 64u ||
+        reinterpret_cast<uintptr_t>(v.data) < kMinValidPtr) {
+        return false;
+    }
+    char buf[64]{};
+    MemcpyArgs args{buf, v.data, len};
+    if (!guarded_memcpy(&args)) {
+        return false;
+    }
+    return std::memcmp(buf, text, len) == 0;
+}
+
+void log_bad_event(const char* which) noexcept
+{
+    static std::atomic<uint32_t> drops{0u};
+    const uint32_t n = drops.fetch_add(1u, std::memory_order_relaxed);
+    if (n < 4u || (n % 600u) == 0u) {
+        log_line(VISE_LOG_WARN, std::string("driftify-core: dropped event '") + which +
+                                    "' with an invalid payload view (VISE event dispatch)");
+    }
+}
+
 void VISE_CALL on_rpc_event(void* /*user*/, vise_str_view_t name, vise_str_view_t payload) noexcept
 {
-    if (name.data == nullptr || name.len != sizeof(kEventRequest) - 1u ||
-        std::memcmp(name.data, kEventRequest, sizeof(kEventRequest) - 1u) != 0) {
+    if (!view_matches(name, kEventRequest, sizeof(kEventRequest) - 1u)) {
         return;
     }
-    handle_rpc(std::string_view(payload.data ? payload.data : "", payload.len));
+    std::string body;
+    if (!copy_text_view(payload, body, 256u * 1024u)) {
+        log_bad_event(kEventRequest);
+        return;
+    }
+    handle_rpc(body);
 }
 
 // "driftify:ui": serialized menu view-model from driftify.luau. Fire-and-forget:
 // the overlay thread renders it with Direct2D; no response event is emitted.
 void VISE_CALL on_ui_event(void* /*user*/, vise_str_view_t name, vise_str_view_t payload) noexcept
 {
-    if (name.data == nullptr || name.len != sizeof(kEventUi) - 1u ||
-        std::memcmp(name.data, kEventUi, sizeof(kEventUi) - 1u) != 0) {
+    if (!view_matches(name, kEventUi, sizeof(kEventUi) - 1u)) {
         return;
     }
-    driftify::overlay::Overlay::Instance().SetModelJson(payload.data ? payload.data : "", payload.len);
+    std::string body;
+    if (!copy_text_view(payload, body, 512u * 1024u)) {
+        log_bad_event(kEventUi);
+        return;
+    }
+    driftify::overlay::Overlay::Instance().SetModelJson(body.c_str(), body.size());
 }
 
 // "driftify:hud": serialized driving-HUD view-model (drift meter + speedometer).
 void VISE_CALL on_hud_event(void* /*user*/, vise_str_view_t name, vise_str_view_t payload) noexcept
 {
-    if (name.data == nullptr || name.len != sizeof(kEventHud) - 1u ||
-        std::memcmp(name.data, kEventHud, sizeof(kEventHud) - 1u) != 0) {
+    if (!view_matches(name, kEventHud, sizeof(kEventHud) - 1u)) {
         return;
     }
-    driftify::overlay::HudOverlay::Instance().SetHudJson(payload.data ? payload.data : "", payload.len);
+    std::string body;
+    if (!copy_text_view(payload, body, 256u * 1024u)) {
+        log_bad_event(kEventHud);
+        return;
+    }
+    driftify::overlay::HudOverlay::Instance().SetHudJson(body.c_str(), body.size());
 }
 
 void overlay_log_callback(const char* text) noexcept
